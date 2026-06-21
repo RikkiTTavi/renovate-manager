@@ -1,0 +1,10 @@
+{
+  "name": "renovate-operator",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Python FastAPI mini-service that operates as the Renovate Operator for OpenShift (port 3030).",
+  "scripts": {
+    "dev": "python -m uvicorn app.main:app --host 0.0.0.0 --port 3030 --reload",
+    "start": "python -m uvicorn app.main:app --host 0.0.0.0 --port 3030"
+  }
+}

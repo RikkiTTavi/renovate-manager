@@ -1,0 +1,234 @@
+'use client'
+
+import { useEffect, useState } from 'react'
+import {
+  Settings as SettingsIcon, RefreshCw, Loader2, Save, Sliders,
+  Container, GitBranch, Users, Clock, ShieldAlert,
+} from 'lucide-react'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Badge } from '@/components/ui/badge'
+import { api, ApiError, type Settings as SettingsT, type SessionUser } from '@/lib/client'
+import { ROLE_RANK } from '@/lib/rbac'
+import { toast } from 'sonner'
+
+export function SettingsSection({ user }: { user: SessionUser }) {
+  const isAdmin = user.role === 'ADMIN'
+  const [settings, setSettings] = useState<SettingsT | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [form, setForm] = useState<SettingsT | null>(null)
+
+  const load = async () => {
+    setLoading(true)
+    try {
+      const r = await api.settings()
+      setSettings(r.settings)
+      setForm(r.settings)
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : 'Failed to load settings')
+    } finally {
+      setLoading(false)
+    }
+  }
+  useEffect(() => { load() }, [])
+
+  async function save() {
+    if (!form) return
+    setSaving(true)
+    try {
+      const r = await api.updateSettings(form)
+      setSettings(r.settings)
+      setForm(r.settings)
+      toast.success('Settings saved')
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : 'Save failed')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const dirty = form && settings && JSON.stringify(form) !== JSON.stringify(settings)
+
+  function set<K extends keyof SettingsT>(key: K, value: SettingsT[K]) {
+    setForm((prev) => (prev ? { ...prev, [key]: value } : prev))
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-start justify-between gap-4 flex-wrap">
+        <div>
+          <h2 className="text-2xl font-bold tracking-tight flex items-center gap-2">
+            <SettingsIcon className="h-6 w-6 text-primary" />
+            Settings
+          </h2>
+          <p className="text-sm text-muted-foreground mt-1">
+            Operator configuration, Bitbucket group mapping, and Renovate defaults.
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <Button variant="outline" size="sm" onClick={load} disabled={loading}>
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> Refresh
+          </Button>
+          {isAdmin && dirty && (
+            <Button size="sm" onClick={save} disabled={saving}>
+              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              Save changes
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {!isAdmin && (
+        <div className="rounded-lg border border-amber-300/60 bg-amber-50 dark:bg-amber-950/30 p-4 text-sm text-amber-800 dark:text-amber-200 flex gap-2">
+          <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
+          You have read-only access to settings. Only admins can modify these values.
+        </div>
+      )}
+
+      {loading || !form ? (
+        <div className="grid gap-4 md:grid-cols-2">
+          {Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-48 w-full" />)}
+        </div>
+      ) : (
+        <div className="grid gap-4 md:grid-cols-2">
+          {/* Bitbucket / auth */}
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base flex items-center gap-2"><GitBranch className="h-4 w-4 text-primary" />Bitbucket & auth</CardTitle>
+              <CardDescription>Workspace and group-to-role mapping</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-1.5">
+                <Label>Bitbucket workspace</Label>
+                <Input value={form.bitbucketWorkspace} onChange={(e) => set('bitbucketWorkspace', e.target.value)} disabled={!isAdmin} />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Admin group slug</Label>
+                <Input value={form.adminGroup} onChange={(e) => set('adminGroup', e.target.value)} disabled={!isAdmin} />
+                <p className="text-xs text-muted-foreground">Members of this Bitbucket group get the <strong>Admin</strong> role.</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Operations group slug</Label>
+                <Input value={form.operationsGroup} onChange={(e) => set('operationsGroup', e.target.value)} disabled={!isAdmin} />
+                <p className="text-xs text-muted-foreground">Members of this Bitbucket group get the <strong>Operations</strong> role.</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Git platform</Label>
+                <Input value={form.gitPlatform} onChange={(e) => set('gitPlatform', e.target.value)} disabled={!isAdmin} />
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Renovate execution */}
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base flex items-center gap-2"><Container className="h-4 w-4 text-primary" />Renovate execution</CardTitle>
+              <CardDescription>Image, schedule, and dry-run defaults</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-1.5">
+                <Label>Renovate image</Label>
+                <Input value={form.renovateImage} onChange={(e) => set('renovateImage', e.target.value)} disabled={!isAdmin} />
+                <p className="text-xs text-muted-foreground">Container image used for renovate Kubernetes Jobs.</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Schedule (cron)</Label>
+                <Input value={form.renovateSchedule} onChange={(e) => set('renovateSchedule', e.target.value)} disabled={!isAdmin} />
+                <p className="text-xs text-muted-foreground">When the operator triggers scheduled runs.</p>
+              </div>
+              <div className="flex items-center justify-between rounded-lg border p-3">
+                <div>
+                  <div className="text-sm font-medium">Dry-run by default</div>
+                  <div className="text-xs text-muted-foreground">New manual jobs run in dry-run unless overridden.</div>
+                </div>
+                <Switch checked={form.dryRunDefault} onCheckedChange={(v) => set('dryRunDefault', v)} disabled={!isAdmin} />
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* OpenShift target */}
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base flex items-center gap-2"><Sliders className="h-4 w-4 text-primary" />OpenShift target</CardTitle>
+              <CardDescription>Where renovate jobs run in the cluster</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-1.5">
+                <Label>Target namespace</Label>
+                <Input value={form.targetNamespace} onChange={(e) => set('targetNamespace', e.target.value)} disabled={!isAdmin} />
+                <p className="text-xs text-muted-foreground">The namespace where the operator creates renovate Job resources.</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Service account</Label>
+                <Input value={form.serviceAccount} onChange={(e) => set('serviceAccount', e.target.value)} disabled={!isAdmin} />
+                <p className="text-xs text-muted-foreground">ServiceAccount the renovate pods run as.</p>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Read-only summary */}
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base flex items-center gap-2"><Users className="h-4 w-4 text-primary" />Role mapping</CardTitle>
+              <CardDescription>How Bitbucket groups become roles</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3 text-sm">
+              <RoleRow color="emerald" title="Admin" desc={`Members of "${form.adminGroup}"`} />
+              <RoleRow color="amber" title="Operations" desc={`Members of "${form.operationsGroup}"`} />
+              <RoleRow color="slate" title="Read-only" desc="Everyone else who authenticates" />
+              <div className="rounded-md bg-muted/40 p-3 text-xs text-muted-foreground flex gap-2">
+                <Clock className="h-4 w-4 shrink-0 mt-0.5" />
+                Role computation happens at sign-in. Changing group slugs only affects future logins.
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {settings && (
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">Current operator status</CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-4 text-sm">
+            <StatusPill label="Workspace" value={settings.bitbucketWorkspace} />
+            <StatusPill label="Renovate image" value={settings.renovateImage} />
+            <StatusPill label="Namespace" value={settings.targetNamespace} />
+            <StatusPill label="Schedule" value={settings.renovateSchedule} />
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  )
+}
+
+function RoleRow({ color, title, desc }: { color: string; title: string; desc: string }) {
+  const dot: Record<string, string> = {
+    emerald: 'bg-emerald-500',
+    amber: 'bg-amber-500',
+    slate: 'bg-slate-500',
+  }
+  return (
+    <div className="flex items-center gap-3">
+      <span className={`h-2.5 w-2.5 rounded-full ${dot[color]}`} />
+      <div>
+        <div className="font-medium">{title}</div>
+        <div className="text-xs text-muted-foreground">{desc}</div>
+      </div>
+    </div>
+  )
+}
+
+function StatusPill({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="text-xs text-muted-foreground">{label}:</span>
+      <Badge variant="secondary" className="font-mono text-xs">{value}</Badge>
+    </div>
+  )
+}

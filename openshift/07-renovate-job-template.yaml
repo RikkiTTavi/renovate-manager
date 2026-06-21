@@ -1,0 +1,136 @@
+# =============================================================================
+# REFERENCE ONLY — what the operator creates in renovate-jobs per Renovate run
+# =============================================================================
+#
+# This file is DOCUMENTATION. The Python operator (`mini-services/renovate-operator/app/k8s.py`)
+# generates an equivalent Job manifest at runtime when `SIMULATE_K8S=false`.
+# Do NOT apply this file — applying it would create one literal Job. The
+# entire file is wrapped in YAML comments so `oc apply -f openshift/` skips it
+# safely.
+#
+# Flow:
+#   1. User clicks "Run now" in the web UI.
+#   2. Next.js API route POSTs a job spec to the operator:
+#        POST http://renovate-operator.renovate.svc:3030/jobs
+#   3. The operator (running as SA `renovate-operator` in ns `renovate`) calls
+#        the Kubernetes API in ns `renovate-jobs` to create the Job below.
+#   4. The Job pod runs as SA `renovate-runner` (ns `renovate-jobs`) using the
+#        public `renovate/renovate:39` image.
+#   5. Renovate clones the repo(s), checks dependencies, opens PRs against
+#        Bitbucket, then exits. The Job's `ttlSecondsAfterFinished` deletes
+#        the Job (and its pod) 24h later.
+#
+# Runtime-generated fields the operator injects:
+#   - metadata.name            — derived from repo + hash (e.g. renovate-ws-repo-af1ea167)
+#   - metadata.labels          — app=renovate, repository=<repo>, managed-by=renovate-operator
+#   - RENOVATE_REPOSITORIES    — from the request body
+#   - RENOVATE_CONFIG_FILE     — points at /opt/renovate/config.json (decoded
+#                                 from a base64 inline value by an initContainer,
+#                                 OR mounted from a ConfigMap — both patterns
+#                                 shown below; the operator uses the inline
+#                                 base64 + busybox initContainer pattern so no
+#                                 per-repo ConfigMap is needed)
+#   - RENOVATE_TOKEN           — pulled from the `renovate-secrets` Secret in
+#                                 the `renovate` ns (cross-namespace secretRef
+#                                 is NOT allowed; the operator copies the
+#                                 needed value into a fresh short-lived Secret
+#                                 in `renovate-jobs`, or — simpler — passes
+#                                 the token via env from a Secret that already
+#                                 exists in `renovate-jobs`).
+#
+# -----------------------------------------------------------------------------
+#
+# apiVersion: batch/v1
+# kind: Job
+# metadata:
+#   name: renovate-myworkspace-myrepo-af1ea167
+#   namespace: renovate-jobs
+#   labels:
+#     app: renovate
+#     repository: myworkspace/myrepo
+#     managed-by: renovate-operator
+# spec:
+#   backoffLimit: 0
+#   ttlSecondsAfterFinished: 86400    # auto-delete Job + Pod 24h after completion
+#   activeDeadlineSeconds: 3600       # hard cap: kill the run after 1h
+#   template:
+#     metadata:
+#       labels:
+#         app: renovate
+#         repository: myworkspace/myrepo
+#         managed-by: renovate-operator
+#     spec:
+#       serviceAccountName: renovate-runner
+#       restartPolicy: Never
+#       securityContext:
+#         runAsNonRoot: true
+#         seccompProfile:
+#           type: RuntimeDefault
+#       initContainers:
+#         # The operator base64-encodes the generated renovate.json and writes
+#         # it into this initContainer's env. The initContainer decodes it to
+#         # /opt/renovate/config.json on the shared emptyDir volume so the
+#         # main renovate container can read RENOVATE_CONFIG_FILE.
+#         - name: write-config
+#           image: busybox:1.36
+#           command:
+#             - sh
+#             - -c
+#             - 'echo "$RENOVATE_CONFIG_B64" | base64 -d > /opt/renovate/config.json'
+#           env:
+#             - name: RENOVATE_CONFIG_B64
+#               value: "<base64-encoded renovate.json injected by operator>"
+#           volumeMounts:
+#             - name: config
+#               mountPath: /opt/renovate
+#       containers:
+#         - name: renovate
+#           image: renovate/renovate:39
+#           env:
+#             - name: RENOVATE_PLATFORM
+#               value: "bitbucket"
+#             - name: RENOVATE_ENDPOINT
+#               value: "https://api.bitbucket.org/2.0"
+#             - name: RENOVATE_REPOSITORIES
+#               value: "myworkspace/myrepo"
+#             - name: RENOVATE_CONFIG_FILE
+#               value: "/opt/renovate/config.json"
+#             - name: LOG_FORMAT
+#               value: "json"
+#             - name: RENOVATE_TOKEN
+#               valueFrom:
+#                 secretKeyRef:
+#                   name: renovate-secrets       # must exist in renovate-jobs ns
+#                   key: RENOVATE_TOKEN
+#           volumeMounts:
+#             - name: config
+#               mountPath: /opt/renovate
+#               readOnly: true
+#           resources:
+#             requests:
+#               cpu: "250m"
+#               memory: "512Mi"
+#             limits:
+#               cpu: "1"
+#               memory: "1Gi"
+#       volumes:
+#         - name: config
+#           emptyDir: {}
+#
+# -----------------------------------------------------------------------------
+# Alternative: ConfigMap-mounted config.json (if you prefer not to use an
+# initContainer). The operator would create a ConfigMap per run with the
+# renovate.json content and reference it here.
+# -----------------------------------------------------------------------------
+#
+#       volumes:
+#         - name: config
+#           configMap:
+#             name: renovate-config-af1ea167    # operator creates this
+#             items:
+#               - key: config.json
+#                 path: config.json
+#
+# =============================================================================
+# End of reference Job template. Nothing below this line.
+# =============================================================================

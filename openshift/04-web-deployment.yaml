@@ -1,0 +1,151 @@
+# =============================================================================
+# Next.js web app — Deployment + Service + Route
+# =============================================================================
+#
+# The web app is the user-facing entry point. It:
+#   - serves the React UI on port 3000
+#   - exposes Next.js API routes (auth, dashboard, etc.)
+#   - calls the operator at http://renovate-operator.renovate.svc:3030
+#   - persists its Prisma/SQLite DB to a PVC at /data (see 06-pvc.yaml)
+#
+# Uses apps/v1 Deployment (NOT DeploymentConfig — DC is deprecated in OCP 4.14+).
+# =============================================================================
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: renovate-web
+  namespace: renovate
+  labels:
+    app: renovate-web
+    app.kubernetes.io/name: renovate-operator
+    app.kubernetes.io/component: web
+    app.kubernetes.io/managed-by: renovate-operator
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: renovate-web
+  template:
+    metadata:
+      labels:
+        app: renovate-web
+        app.kubernetes.io/name: renovate-operator
+        app.kubernetes.io/component: web
+        app.kubernetes.io/managed-by: renovate-operator
+    spec:
+      serviceAccountName: renovate-web
+      # OpenShift `restricted` SCC injects a random non-root UID + fsGroup.
+      # We only assert non-root; we don't hardcode a UID.
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: web
+          image: image-registry.openshift-image-registry.svc:5000/renovate/renovate-web:latest
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          env:
+            - name: OPERATOR_URL
+              value: "http://renovate-operator.renovate.svc:3030"
+            - name: PORT
+              value: "3000"
+            - name: HOSTNAME
+              value: "0.0.0.0"
+          envFrom:
+            - configMapRef:
+                name: renovate-web-config
+            - secretRef:
+                name: renovate-secrets
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          # Next.js: probe the homepage. /api/healthz is also fine if you add it.
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          volumeMounts:
+            - name: web-data
+              mountPath: /data
+              readOnly: false
+      volumes:
+        - name: web-data
+          persistentVolumeClaim:
+            claimName: renovate-web-data
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: renovate-web
+  namespace: renovate
+  labels:
+    app: renovate-web
+    app.kubernetes.io/name: renovate-operator
+    app.kubernetes.io/component: web
+    app.kubernetes.io/managed-by: renovate-operator
+spec:
+  type: ClusterIP
+  selector:
+    app: renovate-web
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+      protocol: TCP
+
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: renovate-web
+  namespace: renovate
+  labels:
+    app: renovate-web
+    app.kubernetes.io/name: renovate-operator
+    app.kubernetes.io/component: web
+    app.kubernetes.io/managed-by: renovate-operator
+  annotations:
+    # Edge termination terminates TLS at the OpenShift router. The web app
+    # speaks plain HTTP on port 3000; next-auth's NEXTAUTH_URL must use the
+    # public https:// host so cookies set the Secure flag correctly.
+    haproxy.router.openshift.io/timeout: "60s"
+spec:
+  host: renovate-web-renovate.apps.example.com  # REPLACE with your cluster's apps domain
+  to:
+    kind: Service
+    name: renovate-web
+    weight: 100
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+  wildcardPolicy: None

@@ -1,0 +1,51 @@
+# Namespace scaffolding for the Renovate Operator.
+#
+# Two namespaces are involved:
+#   1. `renovate`        — hosts the control-plane (web app + Python operator).
+#                          Created as an OpenShift ProjectRequest so the
+#                          cluster auto-creates the matching Project, gives
+#                          the requesting user admin, and applies the default
+#                          `restricted` SCC.
+#   2. `renovate-jobs`   — where the operator actually launches Renovate
+#                          `batch/v1 Job` resources (one per repo run).
+#                          Created as a plain Namespace so the operator's
+#                          Role/RoleBinding (see 01-rbac.yaml) can target it
+#                          explicitly without involving OpenShift project
+#                          admin semantics.
+#
+# Apply order:
+#   oc apply -f openshift/00-namespace.yaml
+#
+# Note: ProjectRequest is the OpenShift-native way to create a Project
+# (which is a Namespace + annotations). If you already have the `renovate`
+# project, applying this is a no-op (you'll get an "already exists" error
+# which is safe to ignore).
+
+---
+apiVersion: project.openshift.io/v1
+kind: ProjectRequest
+metadata:
+  name: renovate
+  labels:
+    app.kubernetes.io/name: renovate-operator
+    app.kubernetes.io/component: platform
+    app.kubernetes.io/managed-by: renovate-operator
+  annotations:
+    openshift.io/description: "Renovate Operator control-plane (web UI + Python operator)"
+    openshift.io/display-name: "Renovate Operator"
+spec:
+  # ProjectRequest.spec only carries the displayName; the rest is auto-managed.
+  displayName: Renovate Operator
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: renovate-jobs
+  labels:
+    app.kubernetes.io/name: renovate-operator
+    app.kubernetes.io/component: jobs-namespace
+    app.kubernetes.io/managed-by: renovate-operator
+  annotations:
+    openshift.io/description: "Namespace where the Renovate operator launches Job resources"
+    openshift.io/display-name: "Renovate Jobs"

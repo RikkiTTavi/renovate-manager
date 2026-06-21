@@ -1,0 +1,129 @@
+# =============================================================================
+# RBAC for the Renovate Operator
+# =============================================================================
+#
+# Three service accounts:
+#   - renovate-web       (ns: renovate)        — used by the Next.js web app pod.
+#   - renovate-operator  (ns: renovate)        — used by the Python operator pod.
+#                                                 Granted create/get/list/watch/delete
+#                                                 on jobs/configmaps/secrets in the
+#                                                 `renovate-jobs` namespace.
+#   - renovate-runner    (ns: renovate-jobs)   — used by the actual Renovate Job
+#                                                 pods the operator creates. Renovate
+#                                                 itself doesn't need K8s API access,
+#                                                 so this SA has no Role bindings — it
+#                                                 just exists so we can reference it by
+#                                                 name and so OpenShift assigns it a
+#                                                 token + the default SCC.
+#
+# All bindings are namespace-scoped (Role/RoleBinding). No ClusterRole is
+# required: the operator only manages resources inside `renovate-jobs`.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# ServiceAccounts
+# -----------------------------------------------------------------------------
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: renovate-web
+  namespace: renovate
+  labels:
+    app.kubernetes.io/name: renovate-operator
+    app.kubernetes.io/component: web
+    app.kubernetes.io/managed-by: renovate-operator
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: renovate-operator
+  namespace: renovate
+  labels:
+    app.kubernetes.io/name: renovate-operator
+    app.kubernetes.io/component: operator
+    app.kubernetes.io/managed-by: renovate-operator
+  annotations:
+    # description for `oc describe sa`
+    description: "Python FastAPI operator that manages Renovate jobs in renovate-jobs"
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: renovate-runner
+  namespace: renovate-jobs
+  labels:
+    app.kubernetes.io/name: renovate-operator
+    app.kubernetes.io/component: renovate-runner
+    app.kubernetes.io/managed-by: renovate-operator
+  annotations:
+    description: "ServiceAccount used by Renovate Job pods launched by the operator"
+
+# -----------------------------------------------------------------------------
+# Role — grants the operator permissions inside the renovate-jobs namespace
+# -----------------------------------------------------------------------------
+# The operator needs to:
+#   - create/get/list/watch/delete  Job resources  (the renovate runs)
+#   - create/get/list/watch/delete  ConfigMap       (per-job config.json, optional)
+#   - get/list/watch                Secret          (to mount the renovate token
+#                                                    into the job pod — the
+#                                                    operator doesn't need to
+#                                                    *create* secrets; the web
+#                                                    app's `renovate-secrets`
+#                                                    Secret lives in `renovate`,
+#                                                    but a per-run secret can be
+#                                                    projected from the same key
+#                                                    if desired).
+#   - get/list/watch                Pod             (so `GET /jobs/{id}/logs` can
+#                                                    resolve the pod name).
+#   - get/list/watch                Pod/log         (for `oc logs`-style streaming).
+# -----------------------------------------------------------------------------
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: renovate-operator-role
+  namespace: renovate-jobs
+  labels:
+    app.kubernetes.io/name: renovate-operator
+    app.kubernetes.io/component: operator
+    app.kubernetes.io/managed-by: renovate-operator
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create", "get", "list", "watch", "delete", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get", "list"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: renovate-operator-binding
+  namespace: renovate-jobs
+  labels:
+    app.kubernetes.io/name: renovate-operator
+    app.kubernetes.io/component: operator
+    app.kubernetes.io/managed-by: renovate-operator
+subjects:
+  - kind: ServiceAccount
+    name: renovate-operator
+    namespace: renovate
+roleRef:
+  kind: Role
+  name: renovate-operator-role
+  apiGroup: rbac.authorization.k8s.io

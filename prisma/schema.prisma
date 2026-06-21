@@ -1,0 +1,178 @@
+// Renovate Operator for OpenShift - Prisma schema
+// Learn more: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ---- Roles (stored as String on User.role) ----
+// Role hierarchy: ADMIN > OPERATIONS > READONLY
+// - READONLY: can view repositories, jobs, onboarding lists, settings
+// - OPERATIONS: can trigger renovate jobs (plus all readonly)
+// - ADMIN: can manage repositories, onboarding lists, users, settings (plus all)
+
+// ---- Models ----
+
+model User {
+  id                String   @id @default(cuid())
+  // Bitbucket account username (or repo provider username)
+  username          String   @unique
+  displayName       String
+  email             String?
+  avatarUrl         String?
+  // Bitbucket group slugs the user belongs to (JSON array string)
+  groups            String   @default("[]")
+  // Computed role: "ADMIN" | "OPERATIONS" | "READONLY"
+  role              String   @default("READONLY")
+  // Identity provider: "bitbucket" | "demo"
+  provider          String   @default("bitbucket")
+  active            Boolean  @default(true)
+  lastLoginAt       DateTime?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  repositories      Repository[] @relation("RepoAddedBy")
+  jobs              Job[]        @relation("JobTriggeredBy")
+  auditLogs         AuditLog[]
+
+  @@index([role])
+}
+
+// An onboarding list defines a distinct onboarding PR configuration.
+// Each repository is assigned to exactly one onboarding list, which determines
+// the renovate.json content and the look of the onboarding PR for that repo.
+model OnboardingList {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  slug        String   @unique
+  description String?
+  color       String   @default("emerald")
+  // The full renovate.json config to be used for repos in this list (JSON string)
+  renovateConfig String
+  // Onboarding PR presentation overrides
+  prTitle     String?
+  prBody      String?
+  commitMessage String?
+  // Whether this list is the default for newly added repos
+  isDefault   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  repositories Repository[]
+
+  @@index([slug])
+}
+
+// A repository in the autodiscover filter (whitelist).
+// Only repos with active=true will be discovered & receive PRs from Renovate.
+model Repository {
+  id              String   @id @default(cuid())
+  // e.g. "my-workspace/frontend-service"
+  fullName        String   @unique
+  project         String?
+  provider        String   @default("bitbucket")
+  // Branch renovate should target
+  baseBranch      String   @default("main")
+  // Whether renovate should handle this repo (autodiscover filter)
+  active          Boolean  @default(true)
+  // Whether an onboarding PR has been created / accepted
+  onboarded       Boolean  @default(false)
+  // Override config (JSON string). If empty, the onboarding list config is used.
+  renovateConfig  String?
+  // FK: which onboarding list this repo belongs to
+  onboardingListId String?
+  onboardingList   OnboardingList? @relation(fields: [onboardingListId], references: [id], onDelete: SetNull)
+
+  addedById       String?
+  addedBy         User?    @relation("RepoAddedBy", fields: [addedById], references: [id], onDelete: SetNull)
+  addedAt         DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Last job summary (denormalized for dashboard performance)
+  lastJobAt       DateTime?
+  lastJobStatus   String?  // PENDING | RUNNING | SUCCESS | FAILED | CANCELLED
+  lastPrUrl       String?
+
+  jobs            Job[]
+
+  @@index([active])
+  @@index([onboardingListId])
+}
+
+// A Renovate run / job. Executed by the Python operator in OpenShift.
+model Job {
+  id              String   @id @default(cuid())
+  repositoryId    String
+  repository      Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  // PENDING | RUNNING | SUCCESS | FAILED | CANCELLED
+  status          String   @default("PENDING")
+  // "manual" | "scheduled" | "onboarding"
+  trigger         String   @default("manual")
+  triggeredById   String?
+  triggeredBy     User?    @relation("JobTriggeredBy", fields: [triggeredById], references: [id], onDelete: SetNull)
+  // Whether dry-run was requested
+  dryRun          Boolean  @default(false)
+  // The renovate config snapshot used for this run (JSON string)
+  configSnapshot  String?
+  startedAt       DateTime?
+  completedAt     DateTime?
+  durationMs      Int?
+  // Aggregated log output
+  logs            String   @default("")
+  // Result metadata
+  renovateVersion String?
+  branch          String?
+  prCreated       Boolean  @default(false)
+  prUrl           String?
+  packagesUpdated Int      @default(0)
+  errorMessage     String?
+  createdAt       DateTime @default(now())
+
+  @@index([repositoryId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+// Audit trail of all mutating actions
+model AuditLog {
+  id          String   @id @default(cuid())
+  userId      String?
+  user        User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  // e.g. "repo.add", "repo.remove", "job.trigger", "onboarding.update", "user.role.update"
+  action      String
+  // "repository" | "onboarding_list" | "job" | "user" | "settings"
+  targetType  String
+  targetId    String?
+  targetLabel String?
+  details     String   @default("{}") // JSON string
+  createdAt   DateTime @default(now())
+
+  @@index([userId])
+  @@index([action])
+  @@index([createdAt])
+}
+
+// Singleton-ish settings row (id = "singleton")
+model Settings {
+  id                  String   @id @default("singleton")
+  // Bitbucket workspace slug
+  bitbucketWorkspace  String   @default("my-workspace")
+  // Bitbucket group slugs that grant each role
+  adminGroup          String   @default("renovate-admins")
+  operationsGroup     String   @default("renovate-ops")
+  // Renovate execution settings
+  renovateImage       String   @default("renovate/renovate:39")
+  renovateSchedule    String   @default("0 2 * * *")
+  dryRunDefault       Boolean  @default(false)
+  // OpenShift / Kubernetes namespace where jobs run
+  targetNamespace     String   @default("renovate")
+  serviceAccount      String   @default("renovate-runner")
+  gitPlatform         String   @default("bitbucket")
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+}

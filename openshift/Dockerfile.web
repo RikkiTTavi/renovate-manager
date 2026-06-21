@@ -1,0 +1,97 @@
+# =============================================================================
+# Dockerfile.web — Next.js 16 web app (UI + API routes) for OpenShift
+# =============================================================================
+#
+# Builds the Next.js frontend that talks to the Python FastAPI operator at
+# http://renovate-operator.renovate.svc:3030 (internal service DNS).
+#
+# IMPORTANT — Next.js standalone output
+# -------------------------------------
+# The project's `next.config.ts` already sets `output: "standalone"`, which
+# tells Next.js to produce a self-contained server bundle at
+# `.next/standalone/server.js` with only the runtime-needed node_modules.
+#
+# The project's `package.json` `build` script also copies the static assets:
+#     "build": "next build && cp -r .next/static .next/standalone/.next/ && cp -r public .next/standalone/"
+#
+# If you fork this project, make sure your `next.config.ts` has:
+#     const nextConfig = { output: "standalone", ... }
+# Do NOT modify next.config.ts from this Dockerfile.
+#
+# OpenShift notes
+# ---------------
+# We use the public `node:20-alpine` image so the build is reproducible outside
+# the cluster. For an OpenShift-native build you can also point `oc new-build`
+# at this Dockerfile (Source strategy) — see openshift/README.md.
+#
+# We deliberately do NOT hardcode `runAsUser`. OpenShift's `restricted` SCC
+# (the default for new projects) injects a random non-root UID and a matching
+# fsGroup. We only set `runAsNonRoot: true` in the pod securityContext (see
+# the Deployment manifest) to enforce non-root. The image itself is configured
+# to be non-root-friendly (chown of /app to 1001 and EXPOSE 3000).
+#
+# Build:
+#   docker build -t renovate-web:latest -f openshift/Dockerfile.web .
+#   # or, inside OpenShift:
+#   oc new-build --name renovate-web --binary --strategy docker -n renovate
+#   oc start-build renovate-web --from-dir . -n renovate
+# =============================================================================
+
+# ---------- Stage 1: deps ----------
+FROM node:20-alpine AS deps
+WORKDIR /app
+
+# Bun is used by the project; install it for the build (npm also works).
+RUN apk add --no-cache libc6-compat && \
+    npm install -g bun
+
+# Copy lockfile + package manifest first for better layer caching.
+COPY package.json bun.lock* package-lock.json* ./
+
+# Install dependencies (use bun if lockfile present, else npm ci).
+RUN if [ -f bun.lock ]; then bun install --frozen-lockfile; else npm ci; fi
+
+# ---------- Stage 2: build ----------
+FROM node:20-alpine AS builder
+WORKDIR /app
+
+RUN npm install -g bun
+
+COPY --from=deps /app/node_modules ./node_modules
+COPY . .
+
+# Production build. The project's build script copies static assets into the
+# standalone bundle (see package.json "build").
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN npm run build
+
+# ---------- Stage 3: runtime ----------
+FROM node:20-alpine AS runtime
+WORKDIR /app
+
+ENV NODE_ENV=production \
+    PORT=3000 \
+    HOSTNAME=0.0.0.0 \
+    NEXT_TELEMETRY_DISABLED=1
+
+# Install only a minimal runtime: busybox for any shell needs, plus tini for
+# proper PID 1 signal handling (Next standalone server doesn't reap zombies).
+RUN apk add --no-cache tini busybox && \
+    addgroup -S -g 1001 nodejs && \
+    adduser -S -D -H -u 1001 -G nodejs nextjs
+
+# Copy the standalone server bundle + static assets + public.
+COPY --from=builder --chown=1001:1001 /app/.next/standalone ./
+COPY --from=builder --chown=1001:1001 /app/.next/static ./.next/static
+COPY --from=builder --chown=1001:1001 /app/public ./public
+
+# SQLite persistence directory (mounted PVC in OpenShift).
+RUN mkdir -p /data && chown -R 1001:1001 /data
+VOLUME ["/data"]
+
+USER 1001
+EXPOSE 3000
+
+# tini forwards signals (SIGTERM) to node so pods shut down cleanly.
+ENTRYPOINT ["/sbin/tini", "--"]
+CMD ["node", "server.js"]

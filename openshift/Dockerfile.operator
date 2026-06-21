@@ -1,0 +1,79 @@
+# =============================================================================
+# Dockerfile.operator — Python FastAPI Renovate Operator (port 3030)
+# =============================================================================
+#
+# The operator is a stateless Python service that the Next.js web app calls
+# over the in-cluster service `renovate-operator.renovate.svc:3030`. It owns
+# no database; the web app sends full job specs with each request. In
+# simulation mode (`SIMULATE_K8S=true`) it returns realistic fake job output;
+# in real mode it creates/deletes `batch/v1 Job` resources in the
+# `renovate-jobs` namespace via the in-cluster service account
+# `renovate-operator` (see openshift/01-rbac.yaml).
+#
+# Source layout expected by this image:
+#     mini-services/renovate-operator/
+#         app/__init__.py
+#         app/main.py            <- FastAPI `app` object (entrypoint: app.main:app)
+#         app/k8s.py
+#         app/renovate_config.py
+#         app/simulator.py
+#         app/models.py
+#         index.py
+#         requirements.txt
+#
+# Build context = repository root. We copy only the operator subtree so the
+# image stays small and the Next.js source isn't pulled in.
+#
+#   docker build -t renovate-operator:latest -f openshift/Dockerfile.operator .
+#   # or, inside OpenShift:
+#   oc new-build --name renovate-operator --binary --strategy docker -n renovate
+#   oc start-build renovate-operator --from-dir . -n renovate
+#
+# OpenShift notes
+# ---------------
+# No hardcoded runAsUser; rely on the `restricted` SCC (default) which assigns
+# a random non-root UID. The image is non-root-friendly (UID 1001 owns /app).
+# The Deployment sets `runAsNonRoot: true`.
+# =============================================================================
+
+FROM python:3.12-slim AS runtime
+
+# Prevent Python from writing .pyc files and buffering stdout/stderr so logs
+# show up immediately in `oc logs`.
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PORT=3030
+
+WORKDIR /app
+
+# System deps: curl for healthchecks, tini for signal handling, plus build
+# essentials removed to keep the image small. python:3.12-slim already has
+# libgcc etc.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends tini curl && \
+    rm -rf /var/lib/apt/lists/*
+
+# Create a non-root user (UID 1001) for local docker runs. Under OpenShift
+# `restricted` SCC this UID is ignored and a cluster-assigned UID is used.
+RUN groupadd -g 1001 -r appgrp && \
+    useradd -u 1001 -r -g appgrp -d /app -s /sbin/nologin appuser
+
+# Install Python deps first for better layer caching.
+COPY mini-services/renovate-operator/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
+
+# Copy the operator application code.
+COPY --chown=1001:1001 mini-services/renovate-operator/ /app/
+
+# Ensure /app is owned by the non-root user (defensive chown).
+RUN chown -R 1001:1001 /app
+
+USER 1001
+EXPOSE 3030
+
+# tini reaps zombie processes and forwards SIGTERM to uvicorn for graceful
+# shutdown.
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "3030"]

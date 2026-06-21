@@ -1,0 +1,12 @@
+# Never commit real secret files. Keep the .example template tracked.
+03-secret.yaml
+*.secret.yaml
+*.secret.yml
+
+# Local oc/kube context dumps
+*.kubeconfig
+kubeconfig*
+
+# Editor / OS noise
+.DS_Store
+*.swp

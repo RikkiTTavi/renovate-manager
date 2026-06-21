@@ -1,0 +1,37 @@
+# =============================================================================
+# PersistentVolumeClaim — SQLite storage for the Next.js web app
+# =============================================================================
+#
+# Mounted at /data inside the web pod. Prisma's `DATABASE_URL=file:/data/custom.db`
+# (set via the renovate-secrets Secret) writes here so the DB survives pod
+# restarts.
+#
+# Notes:
+#   - accessModes: ReadWriteOnce — single-writer (fine for 1-replica deploys;
+#     with 2+ web replicas the SQLite file is shared via the PVC only if the
+#     storage provisioner supports RWX; for RWO the second pod will fail to
+#     mount. For HA, switch DATABASE_URL to an external Postgres and remove
+#     this PVC entirely.)
+#   - 1 GiB is plenty for a metadata DB. Tune up if you store many audit logs.
+# =============================================================================
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: renovate-web-data
+  namespace: renovate
+  labels:
+    app: renovate-web
+    app.kubernetes.io/name: renovate-operator
+    app.kubernetes.io/component: web
+    app.kubernetes.io/managed-by: renovate-operator
+spec:
+  accessModes:
+    - ReadWriteOnce
+  volumeMode: Filesystem
+  resources:
+    requests:
+      storage: 1Gi
+  # Let OpenShift pick the default StorageClass. To pin one, uncomment:
+  # storageClassName: gp3-csi

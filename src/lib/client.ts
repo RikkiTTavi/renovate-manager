@@ -1,0 +1,210 @@
+/**
+ * Client-side fetch helpers + shared types mirroring the API.
+ */
+import type { Role } from './rbac'
+
+export type JobStatus = 'PENDING' | 'RUNNING' | 'SUCCESS' | 'FAILED' | 'CANCELLED'
+
+export interface SessionUser {
+  id: string
+  username: string
+  displayName: string
+  email: string | null
+  avatarUrl: string | null
+  role: Role
+  groups: string[]
+  provider: string
+}
+
+export interface OnboardingList {
+  id: string
+  name: string
+  slug: string
+  description: string | null
+  color: string
+  prTitle: string | null
+  prBody: string | null
+  commitMessage: string | null
+  isDefault: boolean
+  renovateConfig: Record<string, unknown>
+  repositoryCount?: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface Repository {
+  id: string
+  fullName: string
+  project: string | null
+  provider: string
+  baseBranch: string
+  active: boolean
+  onboarded: boolean
+  onboardingList: { id: string; name: string; slug: string; color: string } | null
+  renovateConfig: Record<string, unknown> | null
+  addedBy: { username: string; displayName: string } | null
+  addedAt: string
+  lastJobAt: string | null
+  lastJobStatus: JobStatus | null
+  lastPrUrl: string | null
+}
+
+export interface Job {
+  id: string
+  repositoryId: string
+  status: JobStatus
+  trigger: string
+  dryRun: boolean
+  prCreated: boolean
+  prUrl: string | null
+  packagesUpdated: number
+  branch: string | null
+  logs: string
+  errorMessage: string | null
+  durationMs: number | null
+  renovateVersion: string | null
+  configSnapshot: Record<string, unknown> | null
+  startedAt: string | null
+  completedAt: string | null
+  createdAt: string
+  repository?: { id: string; fullName: string }
+  triggeredBy?: { id: string; username: string; displayName: string } | null
+}
+
+export interface AuditLog {
+  id: string
+  action: string
+  targetType: string
+  targetId: string | null
+  targetLabel: string | null
+  details: Record<string, unknown>
+  user: { username: string; displayName: string } | null
+  createdAt: string
+}
+
+export interface Settings {
+  id: string
+  bitbucketWorkspace: string
+  adminGroup: string
+  operationsGroup: string
+  renovateImage: string
+  renovateSchedule: string
+  dryRunDefault: boolean
+  targetNamespace: string
+  serviceAccount: string
+  gitPlatform: string
+}
+
+export interface DashboardData {
+  stats: {
+    totalRepos: number
+    activeRepos: number
+    onboardedRepos: number
+    onboardingLists: number
+    runningJobs: number
+    totalJobs: number
+    failedJobs24h: number
+    successJobs24h: number
+  }
+  recentJobs: Array<{
+    id: string
+    status: JobStatus
+    trigger: string
+    dryRun: boolean
+    prCreated: boolean
+    prUrl: string | null
+    packagesUpdated: number
+    repository: string | null
+    triggeredBy: string | null
+    createdAt: string
+    completedAt: string | null
+    durationMs: number | null
+  }>
+  reposByList: Array<{ id: string; name: string; slug: string; color: string; count: number }>
+}
+
+async function req<T = unknown>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    cache: 'no-store',
+  })
+  const text = await res.text()
+  let data: any = null
+  if (text) {
+    try {
+      data = JSON.parse(text)
+    } catch {
+      data = text
+    }
+  }
+  if (!res.ok) {
+    const msg = (data && data.error) || res.statusText || 'Request failed'
+    throw new ApiError(msg, res.status, data)
+  }
+  return data as T
+}
+
+export class ApiError extends Error {
+  status: number
+  details: unknown
+  constructor(message: string, status: number, details?: unknown) {
+    super(message)
+    this.status = status
+    this.details = details
+  }
+}
+
+export const api = {
+  session: () => req<{ user: SessionUser | null }>('/api/auth/session'),
+  logout: () => req<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  demoLogin: (role: Role, username?: string) =>
+    req<{ ok: boolean; user: SessionUser }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ mode: 'demo', role, username }),
+    }),
+  userLogin: (username: string, groups: string[], displayName?: string) =>
+    req<{ ok: boolean; user: SessionUser }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ mode: 'user', username, groups, displayName }),
+    }),
+  bitbucketLogin: (role: Role) => {
+    window.location.href = `/api/auth/bitbucket/login?demo=${role}`
+  },
+  dashboard: () => req<DashboardData>('/api/dashboard'),
+  repositories: () => req<{ repositories: Repository[] }>('/api/repositories'),
+  addRepository: (body: { fullName: string; project?: string; baseBranch?: string; onboardingListId?: string | null }) =>
+    req<{ repository: Repository }>('/api/repositories', { method: 'POST', body: JSON.stringify(body) }),
+  updateRepository: (id: string, body: Partial<{ active: boolean; onboardingListId: string | null; baseBranch: string }>) =>
+    req<{ repository: Repository }>(`/api/repositories/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteRepository: (id: string) => req<{ ok: boolean }>(`/api/repositories/${id}`, { method: 'DELETE' }),
+  onboardingLists: () => req<{ onboardingLists: OnboardingList[] }>('/api/onboarding-lists'),
+  onboardingList: (id: string) => req<{ onboardingList: OnboardingList & { repositories: { id: string; fullName: string; active: boolean }[] } }>(`/api/onboarding-lists/${id}`),
+  createOnboardingList: (body: Partial<OnboardingList>) =>
+    req<{ onboardingList: OnboardingList }>('/api/onboarding-lists', { method: 'POST', body: JSON.stringify(body) }),
+  updateOnboardingList: (id: string, body: Partial<OnboardingList>) =>
+    req<{ onboardingList: OnboardingList }>(`/api/onboarding-lists/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteOnboardingList: (id: string) => req<{ ok: boolean }>(`/api/onboarding-lists/${id}`, { method: 'DELETE' }),
+  jobs: (params?: { repositoryId?: string; limit?: number }) => {
+    const q = new URLSearchParams()
+    if (params?.repositoryId) q.set('repositoryId', params.repositoryId)
+    if (params?.limit) q.set('limit', String(params.limit))
+    return req<{ jobs: Job[] }>(`/api/jobs${q.size ? `?${q}` : ''}`)
+  },
+  triggerJob: (body: { repositoryId: string; dryRun?: boolean }) =>
+    req<{ job: Job }>('/api/jobs', { method: 'POST', body: JSON.stringify(body) }),
+  job: (id: string) => req<{ job: Job }>(`/api/jobs/${id}`),
+  jobLogs: (id: string) => req<{ logs: string }>(`/api/jobs/${id}/logs`),
+  cancelJob: (id: string) => req<{ ok: boolean }>(`/api/jobs/${id}/cancel`, { method: 'POST' }),
+  users: () => req<{ users: Array<SessionUser & { active: boolean; lastLoginAt: string | null; createdAt: string }> }>('/api/admin/users'),
+  updateUser: (id: string, body: { role?: Role; active?: boolean }) =>
+    req<{ user: SessionUser & { active: boolean } }>(`/api/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  audit: (params?: { limit?: number }) => {
+    const q = new URLSearchParams()
+    if (params?.limit) q.set('limit', String(params.limit))
+    return req<{ logs: AuditLog[] }>(`/api/admin/audit${q.size ? `?${q}` : ''}`)
+  },
+  settings: () => req<{ settings: Settings }>('/api/settings'),
+  updateSettings: (body: Partial<Settings>) =>
+    req<{ settings: Settings }>('/api/settings', { method: 'PATCH', body: JSON.stringify(body) }),
+}

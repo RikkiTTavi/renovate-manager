@@ -1,0 +1,109 @@
+# =============================================================================
+# Python FastAPI Operator — Deployment + Service
+# =============================================================================
+#
+# The operator is the backend "mini-service" the web app talks to. It:
+#   - listens on port 3030 (FastAPI via uvicorn)
+#   - in SIMULATE_K8S=true mode: returns realistic fake job output
+#   - in SIMULATE_K8S=false mode: creates/deletes batch/v1 Job resources in
+#     the `renovate-jobs` namespace using the `renovate-operator` service
+#     account (see 01-rbac.yaml)
+#
+# One replica is enough — the operator is stateless. Scale horizontally only
+# if you expect very high concurrent job-creation throughput.
+# =============================================================================
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: renovate-operator
+  namespace: renovate
+  labels:
+    app: renovate-operator
+    app.kubernetes.io/name: renovate-operator
+    app.kubernetes.io/component: operator
+    app.kubernetes.io/managed-by: renovate-operator
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: renovate-operator
+  template:
+    metadata:
+      labels:
+        app: renovate-operator
+        app.kubernetes.io/name: renovate-operator
+        app.kubernetes.io/component: operator
+        app.kubernetes.io/managed-by: renovate-operator
+    spec:
+      serviceAccountName: renovate-operator
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: operator
+          image: image-registry.openshift-image-registry.svc:5000/renovate/renovate-operator:latest
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 3030
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: renovate-operator-config
+            - secretRef:
+                name: renovate-secrets
+          env:
+            - name: PORT
+              value: "3030"
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 2
+            failureThreshold: 3
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: renovate-operator
+  namespace: renovate
+  labels:
+    app: renovate-operator
+    app.kubernetes.io/name: renovate-operator
+    app.kubernetes.io/component: operator
+    app.kubernetes.io/managed-by: renovate-operator
+spec:
+  type: ClusterIP
+  selector:
+    app: renovate-operator
+  ports:
+    - name: http
+      port: 3030
+      targetPort: http
+      protocol: TCP

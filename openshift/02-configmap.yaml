@@ -1,0 +1,63 @@
+# =============================================================================
+# Non-secret configuration for the Renovate Operator platform.
+# =============================================================================
+#
+# Two ConfigMaps:
+#   - renovate-operator-config  (ns: renovate)        — read by the Python operator.
+#   - renovate-web-config      (ns: renovate)        — read by the Next.js web app.
+#
+# Secret values live in the `renovate-secrets` Secret (see
+# 03-secret.yaml.example). Keep all *non-secret* knobs here so they can be
+# changed via `oc edit configmap` without rebuilding the image.
+# =============================================================================
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: renovate-operator-config
+  namespace: renovate
+  labels:
+    app.kubernetes.io/name: renovate-operator
+    app.kubernetes.io/component: operator
+    app.kubernetes.io/managed-by: renovate-operator
+data:
+  # ---- Operator mode ----
+  # "true"  -> run the in-process simulator (no real K8s calls). Safe for dev.
+  # "false" -> talk to the real cluster via in-cluster service account.
+  SIMULATE_K8S: "false"
+
+  # Namespace where the operator creates Renovate Job resources.
+  TARGET_NAMESPACE: "renovate-jobs"
+
+  # ServiceAccount used by each Renovate Job pod (must exist in TARGET_NAMESPACE).
+  SERVICE_ACCOUNT: "renovate-runner"
+
+  # Renovate container image + tag.
+  RENOVATE_IMAGE: "renovate/renovate:39"
+
+  # ---- Bitbucket / Git platform ----
+  GIT_PLATFORM: "bitbucket"
+  BITBUCKET_WORKSPACE: "my-workspace"
+  RENOVATE_ENDPOINT: "https://api.bitbucket.org/2.0"
+  RENOVATE_PLATFORM: "bitbucket"
+
+  # ---- Misc ----
+  # Default log format Renovate uses inside the Job pods ("json" or "text").
+  LOG_FORMAT: "json"
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: renovate-web-config
+  namespace: renovate
+  labels:
+    app.kubernetes.io/name: renovate-operator
+    app.kubernetes.io/component: web
+    app.kubernetes.io/managed-by: renovate-operator
+data:
+  # Internal in-cluster DNS for the operator service.
+  OPERATOR_URL: "http://renovate-operator.renovate.svc:3030"
+
+  NODE_ENV: "production"
