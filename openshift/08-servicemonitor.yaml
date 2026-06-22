@@ -1,0 +1,111 @@
+# =============================================================================
+# ServiceMonitor — Prometheus Operator scrape config for both services
+# =============================================================================
+#
+# Scrapes two services in the `renovate` namespace:
+#   - renovate-operator  (port http/3030, path /metrics)         — operator metrics
+#   - renovate-web       (port http/3000, path /api/metrics)     — web app metrics
+#
+# Both endpoints use the Service port name `http` (both Services already
+# expose a named port `http` — see 04-web-deployment.yaml and
+# 05-operator-deployment.yaml).
+#
+# REQUIREMENT — Prometheus Operator / OpenShift User-Workload Monitoring
+#   This ServiceMonitor is consumed by the Prometheus Operator (CRD
+#   `monitoring.coreos.com/v1`). On OpenShift that means you must enable
+#   **user-workload monitoring** on the cluster:
+#
+#     oc edit configmap cluster-monitoring-config -n openshift-monitoring
+#     # set:
+#     #   data:
+#     #     config.yaml: |
+#     #       enableUserWorkload: true
+#
+#   Then the cluster spins up a user-workload Prometheus in
+#   `openshift-user-workload-monitoring` that watches for ServiceMonitor
+#   resources in user namespaces (like `renovate`). See the OpenShift docs:
+#   https://docs.openshift.com/container-platform/latest/observability/monitoring/enabling-monitoring-for-user-defined-projects.html
+#
+#   If you run a standalone Prometheus Operator (not via OpenShift's
+#   cluster-monitoring), make sure its `prometheus` CR has:
+#     spec.serviceMonitorSelectorNilUsesHelmValues: false
+#   (or the matching label selector) so it picks up this ServiceMonitor.
+#
+# ALTERNATIVE — standalone Prometheus (no Operator)
+#   Drop this file and add the equivalent scrape config to your Prometheus
+#   `prometheus.yml`:
+#
+#     scrape_configs:
+#       - job_name: renovate-operator
+#         metrics_path: /metrics
+#         static_configs:
+#           - targets: ["renovate-operator.renovate.svc:3030"]
+#       - job_name: renovate-web
+#         metrics_path: /api/metrics
+#         static_configs:
+#           - targets: ["renovate-web.renovate.svc:3000"]
+#
+# NOTE on the two endpoints with the same `port: http`:
+#   A ServiceMonitor applies every entry in `spec.endpoints[]` to every
+#   Service matched by `spec.selector`. Because both Services share the
+#   `app.kubernetes.io/managed-by: renovate-operator` label, BOTH endpoints
+#   are applied to BOTH services. This means Prometheus will attempt 4 scrape
+#   targets:
+#     - renovate-operator.renovate.svc:3030/metrics       -> 200 (operator)
+#     - renovate-operator.renovate.svc:3030/api/metrics   -> 404 (harmless)
+#     - renovate-web.renovate.svc:3000/metrics            -> 404 (harmless)
+#     - renovate-web.renovate.svc:3000/api/metrics        -> 200 (web)
+#   The two 404 targets show as `up=0` in Prometheus but do NOT affect the
+#   two valid targets — they still scrape cleanly. For a zero-404 setup,
+#   split this into two ServiceMonitors (one per service) and give each its
+#   own `selector`. The single-ServiceMonitor form is kept here for
+#   simplicity and matches the project's manifest conventions.
+# =============================================================================
+
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: renovate-metrics
+  namespace: renovate
+  labels:
+    app.kubernetes.io/name: renovate
+    app.kubernetes.io/component: monitoring
+    app.kubernetes.io/managed-by: renovate-operator
+spec:
+  # Only scrape Services in the `renovate` namespace.
+  namespaceSelector:
+    matchNames:
+      - renovate
+
+  # Select BOTH Services (renovate-operator and renovate-web) — they share
+  # this label. No other Services exist in this namespace, so the selector
+  # is specific enough.
+  selector:
+    matchLabels:
+      app.kubernetes.io/managed-by: renovate-operator
+
+  endpoints:
+    # Operator metrics (Python FastAPI /metrics endpoint on port 3030).
+    - port: http
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
+      # Inject the job label so metrics from both services can be told
+      # apart in Prometheus even though they share a ServiceMonitor.
+      relabelings:
+        - sourceLabels:
+            - __meta_kubernetes_service_name
+          targetLabel: renovate_service
+          replacement: "$1"
+
+    # Web app metrics (Next.js /api/metrics endpoint on port 3000).
+    - port: http
+      path: /api/metrics
+      interval: 30s
+      scrapeTimeout: 10s
+      relabelings:
+        - sourceLabels:
+            - __meta_kubernetes_service_name
+          targetLabel: renovate_service
+          replacement: "$1"

@@ -46,6 +46,17 @@ data:
   # Default log format Renovate uses inside the Job pods ("json" or "text").
   LOG_FORMAT: "json"
 
+  # ---- Logs PVC ----
+  # Path where the operator mounts the `renovate-logs` PVC read-only.
+  # The Python operator (app/pvc_logs.py) reads <jobId>.log files from here.
+  # See 05-operator-deployment.yaml + 09-logs-pvc.yaml.
+  LOGS_PVC_MOUNT_PATH: "/var/log/renovate"
+
+  # ---- Metrics ----
+  # "true"  -> operator exposes GET /metrics (Prometheus exposition).
+  # "false" -> /metrics endpoint returns 404.
+  METRICS_ENABLED: "true"
+
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -61,3 +72,16 @@ data:
   OPERATOR_URL: "http://renovate-operator.renovate.svc:3030"
 
   NODE_ENV: "production"
+
+  # ---- Metrics ----
+  # "true"  -> web app exposes GET /api/metrics (Prometheus exposition).
+  METRICS_ENABLED: "true"
+
+  # ---- Observability links (optional) ----
+  # If set, the web UI's dashboard renders external links to your Prometheus
+  # and Grafana instances so operators can jump straight from a metric to the
+  # underlying query. Leave empty to hide the links. Examples:
+  #   PROMETHEUS_URL: "https://prometheus.example.com"
+  #   GRAFANA_URL:    "https://grafana.example.com"
+  PROMETHEUS_URL: ""
+  GRAFANA_URL: ""

@@ -93,6 +93,79 @@ export interface Settings {
   targetNamespace: string
   serviceAccount: string
   gitPlatform: string
+  // Log handling
+  logsPvc: string
+  logsPvcMountPath: string
+  logRetentionDays: number
+  // Observability
+  prometheusUrl: string
+  grafanaUrl: string
+}
+
+export type LogLevel = 'INFO' | 'WARN' | 'ERROR' | 'DEBUG' | 'FATAL' | 'TRACE' | 'OTHER'
+
+export interface LogLine {
+  id: string
+  jobId: string
+  seq: number
+  ts: string
+  level: LogLevel
+  message: string
+  raw: string | null
+  job: {
+    id: string
+    status: JobStatus
+    repository: { id: string; fullName: string } | null
+  } | null
+}
+
+export interface LogsResult {
+  lines: LogLine[]
+  levelCounts: Record<string, number>
+  total: number
+  truncated: boolean
+  limit: number
+}
+
+export interface MetricsSummary {
+  operator: {
+    up: boolean
+    simulate: boolean | null
+    k8sAvailable: boolean | null
+    metricsEnabled: boolean | null
+    logsPvcMounted: boolean | null
+    renovateImage: string | null
+    namespace: string | null
+  }
+  gauges: {
+    totalRepos: number
+    activeRepos: number
+    totalLists: number
+    totalUsers: number
+    totalJobs: number
+    runningJobs: number
+    totalLogLines: number
+    jobs24h: number
+    success24h: number
+    failed24h: number
+    successRate: number
+    avgDurationMs: number
+    p95DurationMs: number
+    packagesUpdated14d: number
+    prsCreated14d: number
+  }
+  breakdowns: {
+    jobsByStatus: Record<string, number>
+    usersByRole: Record<string, number>
+    logLinesByLevel: Record<string, number>
+  }
+  trend: {
+    days: Array<{ date: string; success: number; failed: number; cancelled: number; running: number; total: number }>
+  }
+  endpoints: {
+    operatorMetrics: string
+    webMetrics: string
+  }
 }
 
 export interface DashboardData {
@@ -195,6 +268,10 @@ export const api = {
     req<{ job: Job }>('/api/jobs', { method: 'POST', body: JSON.stringify(body) }),
   job: (id: string) => req<{ job: Job }>(`/api/jobs/${id}`),
   jobLogs: (id: string) => req<{ logs: string }>(`/api/jobs/${id}/logs`),
+  jobLogsStructured: (id: string) =>
+    req<{ jobId: string; source: string; status: string; lines: Array<{ seq: number; ts: string; level: string; message: string; raw: string | null }> }>(
+      `/api/jobs/${id}/logs?structured=1`,
+    ),
   cancelJob: (id: string) => req<{ ok: boolean }>(`/api/jobs/${id}/cancel`, { method: 'POST' }),
   users: () => req<{ users: Array<SessionUser & { active: boolean; lastLoginAt: string | null; createdAt: string }> }>('/api/admin/users'),
   updateUser: (id: string, body: { role?: Role; active?: boolean }) =>
@@ -204,6 +281,21 @@ export const api = {
     if (params?.limit) q.set('limit', String(params.limit))
     return req<{ logs: AuditLog[] }>(`/api/admin/audit${q.size ? `?${q}` : ''}`)
   },
+  // ---- Log handling ----
+  logs: (params?: { q?: string; levels?: string[]; jobId?: string; repositoryId?: string; since?: string; until?: string; limit?: number }) => {
+    const q = new URLSearchParams()
+    if (params?.q) q.set('q', params.q)
+    if (params?.levels?.length) q.set('levels', params.levels.join(','))
+    if (params?.jobId) q.set('jobId', params.jobId)
+    if (params?.repositoryId) q.set('repositoryId', params.repositoryId)
+    if (params?.since) q.set('since', params.since)
+    if (params?.until) q.set('until', params.until)
+    if (params?.limit) q.set('limit', String(params.limit))
+    return req<LogsResult>(`/api/logs${q.size ? `?${q}` : ''}`)
+  },
+  cleanupLogs: () => req<{ ok: boolean; retentionDays: number; cutoff: string; deletedLines: number; clearedJobs: number }>('/api/admin/logs/cleanup', { method: 'POST' }),
+  // ---- Observability ----
+  metricsSummary: () => req<MetricsSummary>('/api/metrics/summary'),
   settings: () => req<{ settings: Settings }>('/api/settings'),
   updateSettings: (body: Partial<Settings>) =>
     req<{ settings: Settings }>('/api/settings', { method: 'PATCH', body: JSON.stringify(body) }),

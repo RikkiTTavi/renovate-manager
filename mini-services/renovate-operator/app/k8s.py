@@ -175,6 +175,30 @@ def all_records() -> dict[str, JobRecord]:
 
 
 # ---------------------------------------------------------------------------
+# Metrics helpers
+# ---------------------------------------------------------------------------
+
+# Statuses that count as "active" for the ``renovate_jobs_active`` gauge.
+_ACTIVE_STATUSES = {"PENDING", "RUNNING"}
+
+
+def refresh_jobs_active_metric() -> int:
+    """Recompute and set ``renovate_jobs_active`` from the in-memory store.
+
+    Counts records whose status is PENDING or RUNNING. Returns the count.
+    Safe to call from any thread (Prometheus gauges are thread-safe).
+    """
+    try:
+        from app import metrics
+
+        n = sum(1 for r in _job_store.values() if r.status in _ACTIVE_STATUSES)
+        metrics.set_jobs_active(n)
+        return n
+    except Exception:  # noqa: BLE001 — metrics must never crash callers
+        return 0
+
+
+# ---------------------------------------------------------------------------
 # Naming helpers
 # ---------------------------------------------------------------------------
 
@@ -264,6 +288,8 @@ def create_simulated_job(
             logger.error("no event loop available to run simulator for %s", job_id)
             record.status = "FAILED"
             record.error_message = "no event loop available"
+    # Reflect the new (RUNNING) job in the active-jobs Prometheus gauge.
+    refresh_jobs_active_metric()
     return record
 
 
@@ -284,7 +310,27 @@ def cancel_simulated_job(job_id: str) -> bool:
         record.duration_ms = int(
             (record.completed_at - record.started_at).total_seconds() * 1000
         )
-    record.logs += " WARN: Job cancelled by user\n"
+    # Bump the per-level log-line counter for the cancellation notice so
+    # ``renovate_logs_lines_total{level="warn"}`` reflects every emitted line.
+    cancel_line = " WARN: Job cancelled by user"
+    record.logs += cancel_line + "\n"
+    try:
+        from app import log_parser, metrics
+
+        parsed = log_parser.parse_log_line(cancel_line, fallback_ts=record.started_at)
+        if parsed is not None:
+            metrics.inc_log_line(parsed["level"])
+    except Exception:  # noqa: BLE001
+        pass
+    # Bump the cancelled-jobs counter + refresh the active-jobs gauge. We do
+    # NOT observe a duration histogram sample for cancellations per spec.
+    try:
+        from app import metrics as _metrics
+
+        _metrics.inc_job_total("cancelled")
+        refresh_jobs_active_metric()
+    except Exception:  # noqa: BLE001
+        pass
     return True
 
 

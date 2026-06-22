@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import {
   Settings as SettingsIcon, RefreshCw, Loader2, Save, Sliders,
-  Container, GitBranch, Users, Clock, ShieldAlert,
+  Container, GitBranch, Users, Clock, ShieldAlert, ScrollText, Gauge, ExternalLink,
 } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -184,6 +184,71 @@ export function SettingsSection({ user }: { user: SessionUser }) {
               <div className="rounded-md bg-muted/40 p-3 text-xs text-muted-foreground flex gap-2">
                 <Clock className="h-4 w-4 shrink-0 mt-0.5" />
                 Role computation happens at sign-in. Changing group slugs only affects future logins.
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Log handling */}
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base flex items-center gap-2"><ScrollText className="h-4 w-4 text-primary" />Log handling</CardTitle>
+              <CardDescription>PVC ingestion + retention</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-1.5">
+                <Label>Logs PVC name</Label>
+                <Input value={form.logsPvc} onChange={(e) => set('logsPvc', e.target.value)} disabled={!isAdmin} placeholder="renovate-logs" />
+                <p className="text-xs text-muted-foreground">PVC the operator mounts read-only to read renovate log files. Leave empty to rely on pod log streaming only.</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label>PVC mount path</Label>
+                <Input value={form.logsPvcMountPath} onChange={(e) => set('logsPvcMountPath', e.target.value)} disabled={!isAdmin} placeholder="/var/log/renovate" />
+                <p className="text-xs text-muted-foreground">Where the operator expects to find <code>&lt;jobId&gt;.log</code> files.</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Log retention (days)</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={365}
+                  value={form.logRetentionDays}
+                  onChange={(e) => set('logRetentionDays', Math.max(1, Math.min(365, Number(e.target.value) || 30)))}
+                  disabled={!isAdmin}
+                />
+                <p className="text-xs text-muted-foreground">Structured log lines and raw job logs older than this are deleted automatically.</p>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Observability */}
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base flex items-center gap-2"><Gauge className="h-4 w-4 text-primary" />Observability</CardTitle>
+              <CardDescription>Prometheus + Grafana links</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-1.5">
+                <Label>Prometheus URL</Label>
+                <Input value={form.prometheusUrl} onChange={(e) => set('prometheusUrl', e.target.value)} disabled={!isAdmin} placeholder="https://prometheus.example.com" />
+                <p className="text-xs text-muted-foreground">Shown as a link in the Observability dashboard. The <code>/metrics</code> endpoints are scraped by your Prometheus via the ServiceMonitor.</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Grafana URL</Label>
+                <Input value={form.grafanaUrl} onChange={(e) => set('grafanaUrl', e.target.value)} disabled={!isAdmin} placeholder="https://grafana.example.com" />
+              </div>
+              <div className="rounded-md bg-muted/40 p-3 text-xs text-muted-foreground space-y-1">
+                <div className="flex items-center justify-between">
+                  <span>Operator metrics</span>
+                  <a href="/api/metrics?source=operator" target="_blank" rel="noreferrer" className="text-primary hover:underline inline-flex items-center gap-0.5">
+                    <code className="font-mono">:3030/metrics</code> <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>Web app metrics</span>
+                  <a href="/api/metrics" target="_blank" rel="noreferrer" className="text-primary hover:underline inline-flex items-center gap-0.5">
+                    <code className="font-mono">:3000/api/metrics</code> <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
               </div>
             </CardContent>
           </Card>

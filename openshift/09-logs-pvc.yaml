@@ -1,0 +1,96 @@
+# =============================================================================
+# PersistentVolumeClaim — shared Renovate logs storage
+# =============================================================================
+#
+# This file creates TWO PVCs with the SAME name `renovate-logs`, one per
+# namespace, because Kubernetes does NOT allow cross-namespace PVC mounts.
+#
+#   1. `renovate-logs` in namespace `renovate-jobs`
+#      - mounted READ-WRITE by each Renovate Job pod at /var/log/renovate
+#      - the Job writes one log file per run: /var/log/renovate/<jobId>.log
+#        (the renovate image logs to stdout by default, AND optionally writes
+#        to LOG_FILE for persistent PVC-based log handling — see
+#        07-renovate-job-template.yaml)
+#
+#   2. `renovate-logs` in namespace `renovate`
+#      - mounted READ-ONLY by the `renovate-operator` Deployment at
+#        /var/log/renovate so the operator can read job log files and serve
+#        them via GET /jobs/{jobId}/logs and GET /jobs/{jobId}/logs/structured
+#        (see mini-services/renovate-operator/app/pvc_logs.py).
+#
+# BOTH PVCs use accessMode `ReadWriteMany` so that:
+#   - multiple concurrent Job pods in `renovate-jobs` can each write their own
+#     log file to the same PVC at the same time, and
+#   - the operator pod in `renovate` can mount the share read-only while Jobs
+#     are writing to it.
+#
+# IMPORTANT — about the "shared share" requirement:
+#   In a real cluster the two PVCs MUST back the SAME physical share for the
+#   operator to see what the Jobs wrote. This only works with a
+#   ReadWriteMany storage class (NFS, CephFS, AWS EFS, Azure Files, GCP
+#   Filestore, etc.). With OpenShift's default `gp2`/`gp3-csi` (EBS) the
+#   accessMode `ReadWriteMany` is NOT supported and you must either:
+#     (a) fall back to ReadWriteOnce and accept that the operator runs in the
+#         same namespace as the Jobs (move the operator to `renovate-jobs`),
+#         OR
+#     (b) provision a shared file storage class (NFS/CephFS/EFS/Azure Files)
+#         and set `storageClassName` below to that class,
+#         OR
+#     (c) skip the PVC log path entirely and have the operator read logs via
+#         the k8s pod-log API (this is the real-mode fallback in
+#         mini-services/renovate-operator/app/pvc_logs.py).
+#
+#   For dev / simulate mode (SIMULATE_K8S=true), the operator never reads
+#   the PVC — it serves logs from its in-memory simulator buffer. So this
+#   PVC only matters in real mode.
+#
+# Sizing: 5Gi is enough for ~5k renovate runs at ~1MB log each. Tune as
+# needed. The operator prunes logs older than LOG_RETENTION_DAYS (default 30)
+# if you wire up a retention cron — see README.md "Log handling".
+# =============================================================================
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: renovate-logs
+  namespace: renovate-jobs
+  labels:
+    app.kubernetes.io/name: renovate
+    app.kubernetes.io/component: logs
+    app.kubernetes.io/managed-by: renovate-operator
+spec:
+  # ReadWriteMany so multiple Job pods can write concurrently.
+  # If your storage class doesn't support RWM, change to ReadWriteOnce AND
+  # move the operator pod into this namespace — see file header note.
+  accessModes:
+    - ReadWriteMany
+  volumeMode: Filesystem
+  resources:
+    requests:
+      storage: 5Gi
+  # Let OpenShift pick the default StorageClass. To pin a shared one
+  # (NFS, CephFS, EFS, Azure Files), uncomment:
+  # storageClassName: nfs-client
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: renovate-logs
+  namespace: renovate
+  labels:
+    app.kubernetes.io/name: renovate
+    app.kubernetes.io/component: logs
+    app.kubernetes.io/managed-by: renovate-operator
+spec:
+  # Same accessMode as above. The operator mounts this READ-ONLY (see
+  # 05-operator-deployment.yaml) so even though the accessMode allows RW,
+  # the operator never writes here.
+  accessModes:
+    - ReadWriteMany
+  volumeMode: Filesystem
+  resources:
+    requests:
+      storage: 5Gi
+  # storageClassName: nfs-client

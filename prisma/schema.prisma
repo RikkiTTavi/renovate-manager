@@ -122,8 +122,10 @@ model Job {
   startedAt       DateTime?
   completedAt     DateTime?
   durationMs      Int?
-  // Aggregated log output
+  // Aggregated raw log output (full text). Structured lines live in JobLog.
   logs            String   @default("")
+  // Source of the logs: "operator" (pod stream) | "pvc" (mounted log file)
+  logSource       String   @default("operator")
   // Result metadata
   renovateVersion String?
   branch          String?
@@ -133,9 +135,36 @@ model Job {
   errorMessage     String?
   createdAt       DateTime @default(now())
 
+  logLines        JobLog[]
+
   @@index([repositoryId])
   @@index([status])
   @@index([createdAt])
+}
+
+// Structured, per-line log entries for a job. Persisted so logs survive operator
+// restarts, can be searched/filtered by level, and can be aged out by retention.
+// In real OpenShift mode the operator parses lines read from the renovate PVC
+// (and/or pod log stream); in simulate mode it parses the generated lines.
+model JobLog {
+  id        String   @id @default(cuid())
+  jobId     String
+  job       Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  // Sequence number within the job (stable for upsert/dedup)
+  seq       Int
+  // Parsed timestamp of the log line (best effort; falls back to job start / now)
+  ts        DateTime
+  // INFO | WARN | WARNING | ERROR | DEBUG | FATAL | TRACE
+  level     String   @default("INFO")
+  message   String
+  // Original raw line (pre-parse)
+  raw       String?
+  createdAt DateTime @default(now())
+
+  @@unique([jobId, seq])
+  @@index([jobId])
+  @@index([level])
+  @@index([ts])
 }
 
 // Audit trail of all mutating actions
@@ -173,6 +202,19 @@ model Settings {
   targetNamespace     String   @default("renovate")
   serviceAccount      String   @default("renovate-runner")
   gitPlatform         String   @default("bitbucket")
+  // ---- Log handling ----
+  // PVC name (in targetNamespace) where renovate writes per-run log files.
+  // Operator mounts it read-only to tail/persist logs. Empty = pod log stream only.
+  logsPvc             String   @default("renovate-logs")
+  // Mount path inside the operator pod where the logs PVC is attached.
+  logsPvcMountPath    String   @default("/var/log/renovate")
+  // Retention: delete JobLog rows + raw Job.logs older than this many days.
+  logRetentionDays    Int      @default(30)
+  // ---- Observability ----
+  // Prometheus URL (for the UI's "Open in Prometheus" link + optional remote queries).
+  prometheusUrl       String   @default("")
+  // Grafana URL (for the UI's "Open in Grafana" link).
+  grafanaUrl          String   @default("")
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 }

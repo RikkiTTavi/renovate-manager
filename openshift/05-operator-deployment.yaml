@@ -63,6 +63,22 @@ spec:
           env:
             - name: PORT
               value: "3030"
+            # Explicit path where the operator reads PVC-backed job logs.
+            # The Python operator (mini-services/renovate-operator/app/pvc_logs.py)
+            # already defaults to this; setting it here makes the wiring
+            # visible in the Deployment and lets you override it without
+            # rebuilding the image.
+            - name: LOGS_PVC_MOUNT_PATH
+              value: "/var/log/renovate"
+          # Mount the shared logs PVC read-only so the operator can read
+          # <jobId>.log files written by Renovate Job pods in the
+          # `renovate-jobs` namespace. See 09-logs-pvc.yaml — the PVC
+          # `renovate-logs` exists in BOTH namespaces (cross-namespace PVC
+          # mounts aren't allowed), backed by the same RWX share.
+          volumeMounts:
+            - name: renovate-logs
+              mountPath: /var/log/renovate
+              readOnly: true
           resources:
             requests:
               cpu: "100m"
@@ -86,6 +102,15 @@ spec:
             periodSeconds: 20
             timeoutSeconds: 2
             failureThreshold: 3
+      volumes:
+        # Shared logs PVC (read-only mount). The same PVC name `renovate-logs`
+        # exists in the `renovate-jobs` namespace too — backed by the same
+        # RWX share — so Job pods there can write <jobId>.log files that the
+        # operator can read here. See 09-logs-pvc.yaml.
+        - name: renovate-logs
+          persistentVolumeClaim:
+            claimName: renovate-logs
+            readOnly: true
 
 ---
 apiVersion: v1

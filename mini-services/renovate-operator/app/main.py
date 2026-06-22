@@ -8,11 +8,14 @@ Routes:
     GET  /healthz
     GET  /capabilities
     GET  /
+    GET  /metrics                              (Prometheus text exposition)
     POST /jobs
     GET  /jobs/{jobId}
     POST /jobs/{jobId}/cancel
     GET  /jobs/{jobId}/logs
+    GET  /jobs/{jobId}/logs/structured         (parsed {seq,ts,level,message,raw})
     POST /validate-config
+    GET  /reference-configs
 """
 
 from __future__ import annotations
@@ -23,11 +26,11 @@ import os
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import Body, FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
-from app import k8s, renovate_config
+from app import k8s, log_parser, metrics, pvc_logs, renovate_config
 from app.models import (
     CancelJobResponse,
     CapabilitiesResponse,
@@ -38,6 +41,8 @@ from app.models import (
     LogsResponse,
     OnboardingSpec,
     ServiceInfo,
+    StructuredLogLine,
+    StructuredLogsResponse,
     ValidateConfigResponse,
 )
 
@@ -62,10 +67,17 @@ logger = logging.getLogger("renovate-operator")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     k8s.set_main_loop(asyncio.get_running_loop())
+    # Initialise the static Prometheus gauges so /metrics is meaningful even
+    # before any job has run.
+    metrics.set_simulate(k8s.simulate_active())
+    metrics.set_k8s_available(k8s.k8s_available())
+    k8s.refresh_jobs_active_metric()
     logger.info(
-        "renovate-operator starting (simulate=%s, k8s_available=%s)",
+        "renovate-operator starting (simulate=%s, k8s_available=%s, "
+        "pvc_mounted=%s)",
         k8s.simulate_active(),
         k8s.k8s_available(),
+        pvc_logs.pvc_mounted(),
     )
     yield
     logger.info("renovate-operator shutting down")
@@ -108,21 +120,47 @@ def root() -> ServiceInfo:
     endpoints = [
         "GET /healthz",
         "GET /capabilities",
+        "GET /metrics",
         "GET /",
         "POST /jobs",
         "GET /jobs/{jobId}",
         "POST /jobs/{jobId}/cancel",
         "GET /jobs/{jobId}/logs",
+        "GET /jobs/{jobId}/logs/structured",
         "POST /validate-config",
+        "GET /reference-configs",
     ]
     return ServiceInfo(
         name="renovate-operator",
         version=__version__,
-        description="Renovate Operator for OpenShift (Python FastAPI).",
+        description=(
+            "Renovate Operator for OpenShift (Python FastAPI). "
+            "Exposes /metrics (Prometheus) and /jobs/{id}/logs/structured "
+            "(parsed log lines)."
+        ),
         port=int(os.environ.get("PORT", "3030")),
         simulate=k8s.simulate_active(),
         k8s_available=k8s.k8s_available(),
         endpoints=endpoints,
+    )
+
+
+@app.get("/metrics")
+def get_metrics() -> Response:
+    """Prometheus text-format metrics endpoint.
+
+    Returns the full exposition rendered against the operator's dedicated
+    ``CollectorRegistry`` (defined in :mod:`app.metrics`). The content type
+    is the canonical ``text/plain; version=0.0.4; charset=utf-8``.
+    """
+    # Refresh the static simulate / k8s_available gauges in case env or the
+    # cluster state changed since startup; cheap and idempotent.
+    metrics.set_simulate(k8s.simulate_active())
+    metrics.set_k8s_available(k8s.k8s_available())
+    k8s.refresh_jobs_active_metric()
+    return Response(
+        content=metrics.render(),
+        media_type=metrics.METRICS_CONTENT_TYPE,
     )
 
 
@@ -138,12 +176,14 @@ def healthz() -> HealthResponse:
 
 @app.get("/capabilities", response_model=CapabilitiesResponse, response_model_by_alias=True)
 def capabilities() -> CapabilitiesResponse:
-    """Report whether the operator is simulating or wired to a real cluster."""
+    """Report operator capabilities (simulate mode, k8s, metrics, PVC logs)."""
     return CapabilitiesResponse(
         simulate=k8s.simulate_active(),
         k8s_available=k8s.k8s_available(),
         renovate_image=k8s.RENOVATE_IMAGE,
         namespace=k8s.TARGET_NAMESPACE,
+        metrics_enabled=True,
+        logs_pvc_mounted=pvc_logs.pvc_mounted(),
     )
 
 
@@ -308,20 +348,95 @@ def cancel_job(job_id: str) -> CancelJobResponse:
 
 @app.get("/jobs/{job_id}/logs", response_model=LogsResponse, response_model_by_alias=True)
 def get_logs(job_id: str) -> LogsResponse:
-    """Return the full log buffer as JSON."""
+    """Return the full log buffer as JSON.
+
+    Resolution order in **real** k8s mode: PVC log file → k8s pod logs →
+    in-memory buffer. In **simulate** mode the in-memory buffer is the only
+    source.
+    """
     record = k8s.get_record(job_id)
     if record is None:
         raise HTTPException(status_code=404, detail=f"job {job_id} not found")
 
     if not k8s.simulate_active() and record.k8s_job_name:
-        try:
-            record.logs = k8s.get_job_logs(record.k8s_job_name) or record.logs
-        except Exception:  # noqa: BLE001
-            logger.debug("could not fetch live logs", exc_info=True)
+        # 1. Try the PVC log file (renovate-logs PVC mounted at
+        #    LOGS_PVC_MOUNT_PATH). Gracefully returns None in dev / simulate.
+        pvc_text = pvc_logs.read_job_log_from_pvc(job_id, record.k8s_job_name)
+        if pvc_text is not None:
+            record.logs = pvc_text
+        else:
+            # 2. Fall back to streaming the pod logs from the cluster.
+            try:
+                record.logs = k8s.get_job_logs(record.k8s_job_name) or record.logs
+            except Exception:  # noqa: BLE001
+                logger.debug("could not fetch live logs", exc_info=True)
 
     return LogsResponse(
         jobId=record.job_id,
         logs=record.logs,
+        status=record.status,
+        simulate=k8s.simulate_active(),
+    )
+
+
+@app.get(
+    "/jobs/{job_id}/logs/structured",
+    response_model=StructuredLogsResponse,
+    response_model_by_alias=True,
+)
+def get_logs_structured(job_id: str) -> StructuredLogsResponse:
+    """Return parsed Renovate log lines as a list of structured dicts.
+
+    Each line becomes ``{seq, ts, level, message, raw}``. The ``source`` field
+    indicates where the log text came from:
+      - ``operator`` — in-memory buffer (simulate mode) or pod-log stream
+      - ``pvc``      — a ``<jobId>.log`` file on the mounted renovate-logs PVC
+
+    See :mod:`app.log_parser` for the parsing rules (renovate / bunyan-ish
+    text format with multi-line JSON continuations).
+    """
+    record = k8s.get_record(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"job {job_id} not found")
+
+    fallback_ts = record.started_at
+    source = "operator"
+    raw_text = record.logs
+
+    if not k8s.simulate_active() and record.k8s_job_name:
+        # Real mode: prefer PVC, fall back to pod logs, then in-memory.
+        pvc_text = pvc_logs.read_job_log_from_pvc(job_id, record.k8s_job_name)
+        if pvc_text is not None:
+            raw_text = pvc_text
+            source = "pvc"
+            # Cache it back into the record so GET /jobs/{id} sees the same
+            # text the structured view returned.
+            record.logs = pvc_text
+        else:
+            try:
+                live = k8s.get_job_logs(record.k8s_job_name)
+                if live:
+                    raw_text = live
+                    record.logs = live
+                    source = "operator"
+            except Exception:  # noqa: BLE001
+                logger.debug("could not fetch live logs", exc_info=True)
+
+    parsed = log_parser.parse_log_text(raw_text, fallback_ts=fallback_ts)
+    lines = [
+        StructuredLogLine(
+            seq=p["seq"],
+            ts=p["ts"],
+            level=p["level"],
+            message=p["message"],
+            raw=p["raw"],
+        )
+        for p in parsed
+    ]
+    return StructuredLogsResponse(
+        jobId=record.job_id,
+        source=source,
+        lines=lines,
         status=record.status,
         simulate=k8s.simulate_active(),
     )
@@ -356,4 +471,6 @@ def reference_configs() -> dict[str, Any]:
 __all__ = [
     "OnboardingSpec",
     "app",
+    "StructuredLogsResponse",
+    "StructuredLogLine",
 ]

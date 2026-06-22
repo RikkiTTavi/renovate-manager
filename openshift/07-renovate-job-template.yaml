@@ -38,6 +38,22 @@
 #                                 the token via env from a Secret that already
 #                                 exists in `renovate-jobs`).
 #
+# Log handling:
+#   - The renovate image logs to STDOUT by default — captured by the
+#     container runtime and accessible via `oc logs job/<name> -n renovate-jobs`
+#     AND via the operator's `GET /jobs/{jobId}/logs` (which proxies to the
+#     k8s pod-log API).
+#   - Optionally, set LOG_FILE so the entrypoint ALSO tees stdout to a file
+#     on the shared `renovate-logs` PVC (mounted RW at /var/log/renovate).
+#     The file is named <jobId>.log so the operator (which mounts the same
+#     PVC read-only at /var/log/renovate from the `renovate` namespace) can
+#     locate it via `pvc_logs.read_job_log_from_pvc(jobId)`. The PVC path is
+#     preferred over pod logs because it survives Job auto-deletion
+#     (`ttlSecondsAfterFinished`) — pod logs are typically also pruned by the
+#     log retention window.
+#   - In simulate / dev mode the PVC is not used; the operator serves logs
+#     from its in-memory simulator buffer.
+#
 # -----------------------------------------------------------------------------
 #
 # apiVersion: batch/v1
@@ -97,6 +113,13 @@
 #               value: "/opt/renovate/config.json"
 #             - name: LOG_FORMAT
 #               value: "json"
+#             # Optional: also tee stdout to a PVC-backed file. The
+#             # renovate image's entrypoint honours LOG_FILE if set. The
+#             # operator reads /var/log/renovate/<jobId>.log via its
+#             # read-only PVC mount (see 05-operator-deployment.yaml +
+#             # 09-logs-pvc.yaml).
+#             - name: LOG_FILE
+#               value: "/var/log/renovate/myworkspace-myrepo-af1ea167.log"
 #             - name: RENOVATE_TOKEN
 #               valueFrom:
 #                 secretKeyRef:
@@ -106,6 +129,13 @@
 #             - name: config
 #               mountPath: /opt/renovate
 #               readOnly: true
+#             # Shared logs PVC (read-write — the Job writes <jobId>.log here).
+#             # The same PVC name exists in the `renovate` namespace, mounted
+#             # read-only by the operator Deployment so it can read what each
+#             # Job writes. See 09-logs-pvc.yaml.
+#             - name: renovate-logs
+#               mountPath: /var/log/renovate
+#               # readOnly omitted -> defaults to false (read-write).
 #           resources:
 #             requests:
 #               cpu: "250m"
@@ -116,6 +146,12 @@
 #       volumes:
 #         - name: config
 #           emptyDir: {}
+#         # Shared logs PVC. claimName `renovate-logs` must exist in this
+#         # namespace (`renovate-jobs`). The PVC is created by
+#         # 09-logs-pvc.yaml. No readOnly here -> the Job pod mounts it RW.
+#         - name: renovate-logs
+#           persistentVolumeClaim:
+#             claimName: renovate-logs
 #
 # -----------------------------------------------------------------------------
 # Alternative: ConfigMap-mounted config.json (if you prefer not to use an

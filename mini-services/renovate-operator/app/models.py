@@ -165,6 +165,8 @@ class CapabilitiesResponse(BaseModel):
     k8s_available: bool = Field(..., alias="k8sAvailable")
     renovate_image: str = Field(..., alias="renovateImage")
     namespace: str
+    metrics_enabled: bool = Field(default=True, alias="metricsEnabled")
+    logs_pvc_mounted: bool = Field(default=False, alias="logsPvcMounted")
 
 
 class ServiceInfo(BaseModel):
@@ -179,3 +181,32 @@ class ServiceInfo(BaseModel):
     simulate: bool
     k8s_available: bool = Field(..., alias="k8sAvailable")
     endpoints: list[str]
+
+
+# ---------------------------------------------------------------------------
+# GET /jobs/{jobId}/logs/structured
+# ---------------------------------------------------------------------------
+
+
+class StructuredLogLine(BaseModel):
+    """A single parsed Renovate log line."""
+
+    model_config = _BASE_CONFIG
+
+    seq: int
+    ts: str
+    level: str
+    message: str
+    raw: str
+
+
+class StructuredLogsResponse(BaseModel):
+    """Response shape for ``GET /jobs/{jobId}/logs/structured``."""
+
+    model_config = _BASE_CONFIG
+
+    job_id: str = Field(..., alias="jobId")
+    source: str  # "operator" | "pvc"
+    lines: list[StructuredLogLine]
+    status: str = ""
+    simulate: bool = True

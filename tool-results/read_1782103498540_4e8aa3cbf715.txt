@@ -1,0 +1,183 @@
+     1→     1→# Renovate Operator for OpenShift - Work Log
+     2→     2→
+     3→     3→Project: Renovate Operator (like mogenius/renovate-operator) built with Python + npm (Next.js), running in OpenShift.
+     4→     4→
+     5→     5→Features:
+     6→     6→- Web UI requiring Bitbucket / repo authentication
+     7→     7→- RBAC: readonly / operations / admin (admin group sees all & manages everything)
+     8→     8→- Autodiscover filter: whitelist of repos that Renovate handles (add/remove)
+     9→     9→- Multiple onboarding PR lists (each list = distinct onboarding PR config)
+    10→    10→- Python operator mini-service manages Renovate jobs in OpenShift
+    11→    11→- OpenShift deployment manifests
+    12→    12→
+    13→    13→Architecture:
+    14→    14→- Next.js 16 app (port 3000): frontend + API routes
+    15→    15→- Python FastAPI operator service (port 3030): manages renovate jobs
+    16→    16→- Prisma/SQLite: users, repositories, onboarding lists, jobs, audit logs, settings
+    17→    17→
+    18→    18→---
+    19→    19→Task ID: 1
+    20→    20→Agent: main
+    21→    21→Task: Set up Prisma schema (Users, Repositories, OnboardingLists, Jobs, AuditLogs, Settings) and push DB
+    22→    22→
+    23→    23→Work Log:
+    24→    24→- Reviewed existing project (Next.js 16, Prisma/SQLite, shadcn/ui)
+    25→    25→- Authored prisma/schema.prisma with models: User, OnboardingList, Repository, Job, AuditLog, Settings
+    26→    26→- Ran `bun run db:push` + `bun run db:generate` successfully
+    27→    27→
+    28→    28→Stage Summary:
+    29→    29→- Database schema live. User.role uses String ("ADMIN"|"OPERATIONS"|"READONLY"). OnboardingList.renovateConfig stores the renovate.json as JSON string. Repository.active is the autodiscover whitelist flag. Repository.onboardingListId links a repo to a specific onboarding list.
+    30→    30→
+    31→    31→---
+    32→    32→Task ID: 2
+    33→    33→Agent: general-purpose
+    34→    34→Task: Build the Python FastAPI Renovate Operator mini-service (port 3030) — backend "operator" the Next.js app calls to manage Renovate jobs in OpenShift. Simulation mode + real kubernetes client code path.
+    35→    35→
+    36→    36→Work Log:
+    37→    37→- Read existing worklog; confirmed Task 1 set up the Prisma schema (User, OnboardingList, Repository, Job, AuditLog, Settings). This task is the operator side; it is stateless and owns no DB.
+    38→    38→- Created `mini-services/renovate-operator/` with the requested layout: `package.json`, `requirements.txt`, `README.md`, `index.py`, and `app/{__init__,main,k8s,renovate_config,simulator,models}.py`.
+    39→    39→- `app/models.py`: Pydantic v2 models for every endpoint. Used a shared `_BASE_CONFIG = ConfigDict(populate_by_name=True, extra="allow")` so handlers can construct instances with snake_case field names while responses emit camelCase aliases (`by_alias=True`).
+    40→    40→- `app/renovate_config.py`: `default_configs()` returns 4 reference onboarding list configs (`minimal`, `frontend`, `backend-python`, `libraries`) per the spec; `build_renovate_config(repo, onboarding_list, settings)` layers reference defaults → onboarding list → settings; `validate_renovate_config(config)` does pragmatic structural validation (returns `(valid, errors, warnings)`).
+    41→    41→- `app/simulator.py`: `run_simulated_job(record)` drives an in-memory `JobRecord` over ~6s, appending authentic Renovate log lines (Repository started, renovateVersion, Dependency extraction complete, packageFiles, Branch created, PR created with prTitle, Repository finished). Outcome is deterministic — seeded by `sha256(jobId)`: 85% SUCCESS, 10% FAILED, 5% ERROR; 70% of successes create a PR with `prUrl=https://bitbucket.org/<repo>/pull-requests/<n>` and `packagesUpdated` ∈ [1,8].
+    42→    42→- `app/k8s.py`: Reads env (`SIMULATE_K8S`, `TARGET_NAMESPACE`, `SERVICE_ACCOUNT`, `RENOVATE_IMAGE`, etc.). Real-mode path tries `config.load_incluster_config()` then `config.load_kube_config()`; if both fail it forces simulate mode so the service never hard-crashes. `build_job_manifest()` produces a proper `batch/v1 Job` manifest with labels (`app=renovate, repository=…, managed-by=renovate-operator`), `backoffLimit=0`, `ttlSecondsAfterFinished=86400`, `restartPolicy=Never`, `serviceAccountName=SERVICE_ACCOUNT`, env (`RENOVATE_PLATFORM`, `RENOVATE_ENDPOINT`, `RENOVATE_REPOSITORIES`, `RENOVATE_BASE_BRANCHES`, `RENOVATE_CONFIG_FILE`, `LOG_FORMAT`, optional `RENOVATE_DRY_RUN`, `RENOVATE_TOKEN` from `secretRef`), and a busybox `initContainer` that decodes the inline base64 config into an `emptyDir` at `/opt/renovate/config.json` (no per-repo ConfigMap needed). Real-mode wrappers: `create_job`, `get_job_status`, `get_job_logs`, `delete_job` (all wrapped in try/except).
+    43→    43→- `app/main.py`: FastAPI app on port 3030 with permissive CORS (`*`), lifespan hook that captures the main event loop so sync route handlers (threadpool) can schedule the simulator via `asyncio.run_coroutine_threadsafe`. Routes: `GET /`, `GET /healthz`, `GET /capabilities`, `POST /jobs`, `GET /jobs/{jobId}`, `POST /jobs/{jobId}/cancel`, `GET /jobs/{jobId}/logs`, `POST /validate-config`, plus a bonus `GET /reference-configs`. `POST /jobs` is idempotent (returns existing record if `jobId` already known).
+    44→    44→- `index.py`: standalone entry (`python index.py`) that launches uvicorn on `PORT` (default 3030).
+    45→    45→- `package.json`: `dev` = `python -m uvicorn app.main:app --host 0.0.0.0 --port 3030 --reload`, `start` = same without `--reload`.
+    46→    46→- Installed deps: `pip3 install -r requirements.txt` into the active venv (`/home/z/.venv`, Python 3.12). Resolved versions: fastapi 0.128.0, uvicorn 0.44.0, pydantic 2.12.5, kubernetes 36.0.2. (System `pip` targets python3.13 and is externally-managed; used the venv's `pip3` instead.)
+    47→    47→- Issue found & fixed: the dev sandbox's bash tool reaps child processes when a command exits, so `nohup … &` / `setsid` / `disown` couldn't keep uvicorn alive across separate curl calls. Added `daemon.py` (classic double-fork daemonizer with pidfile + signal handling) so the service survives between bash invocations. `bun run dev` (foreground, with reload) remains the documented dev entrypoint.
+    48→    48→- Issue found & fixed: initial Pydantic models used `Field(alias=…)` without `populate_by_name=True`, so constructing `CapabilitiesResponse(k8s_available=…)` / `ServiceInfo(k8s_available=…)` failed with "k8sAvailable Field required". Fixed by giving every model `model_config = _BASE_CONFIG` (populate_by_name=True).
+    49→    49→- Issue found & fixed: simulator task never ran because `create_simulated_job` was called from a sync (threadpool) handler — `asyncio.get_running_loop()` raised, and a freshly-created loop isn't running. Fixed via the lifespan-captured main loop + `asyncio.run_coroutine_threadsafe`.
+    50→    50→- Issue found & fixed: `POST /validate-config` parsed the body as a query param. Added `Body(...)` so the raw `renovate.json` object is accepted as the request body.
+    51→    51→- Started the service via `python3 daemon.py` (single instance; verified `pgrep -f "uvicorn.*3030"` returns exactly one process). Verified all endpoints with curl:
+    52→    52→  - `GET /healthz` → `{"status":"ok","simulate":true,"version":"1.0.0"}`
+    53→    53→  - `GET /capabilities` → `{"simulate":true,"k8sAvailable":false,"renovateImage":"renovate/renovate:39","namespace":"renovate"}`
+    54→    54→  - `POST /jobs` → `{"jobId":"test-1","k8sJobName":"renovate-ws-repo-af1ea167","status":"RUNNING","podName":"renovate-ws-repo-af1ea167-pod"}`
+    55→    55→  - `GET /jobs/test-1` after ~7s → `status:"SUCCESS"`, full authentic log buffer, `prCreated:true`, `prUrl:"https://bitbucket.org/ws/repo/pull-requests/8919"`, `packagesUpdated:5`, `durationMs:4324`
+    56→    56→  - `POST /jobs/test-2/cancel` → `{"ok":true,"status":"CANCELLED"}`
+    57→    57→  - `GET /jobs/nonexistent` → HTTP 404
+    58→    58→  - `POST /validate-config` (good) → `{"valid":true,"errors":[],"warnings":[]}`; (bad) → `{"valid":false,"errors":["\`enabled\` must be a boolean","\`extends\` must be an array of strings"],"warnings":[]}`
+    59→    59→  - CORS preflight from `Origin: http://localhost:3000` returns correct `access-control-allow-*` headers.
+    60→    60→
+    61→    61→Stage Summary:
+    62→    62→- Renovate Operator mini-service is live on port 3030 (single uvicorn process, pid in `mini-services/renovate-operator/operator.pid`). Endpoints: `GET /`, `GET /healthz`, `GET /capabilities`, `POST /jobs`, `GET /jobs/{jobId}`, `POST /jobs/{jobId}/cancel`, `GET /jobs/{jobId}/logs`, `POST /validate-config`, `GET /reference-configs` (bonus). Default mode is `SIMULATE_K8S=true`; real Kubernetes mode is wired through `app/k8s.py` (in-cluster → kubeconfig → simulate fallback) and will activate when `SIMULATE_K8S=false` and a cluster is reachable. The service is stateless (in-memory job store keyed by jobId for simulation; real mode queries the cluster). To manage the background daemon: `python3 mini-services/renovate-operator/daemon.py {|--check|--stop}`. For foreground dev: `cd mini-services/renovate-operator && bun run dev`.
+    63→    63→
+    64→    64→---
+    65→    65→Task ID: 3
+    66→    66→Agent: general-purpose
+    67→    67→Task: Create OpenShift deployment manifests and Dockerfiles for the Renovate Operator platform (Next.js web app on port 3000 + Python FastAPI operator on port 3030), running in OpenShift namespace `renovate` with Renovate Jobs in `renovate-jobs`.
+    68→    68→
+    69→    69→Work Log:
+    70→    70→- Read existing worklog (Task 1: Prisma schema; Task 2: Python operator mini-service live on port 3030 with simulator + real k8s code path). Confirmed operator entrypoint is `app.main:app`, runs via `uvicorn` on port 3030, source lives under `mini-services/renovate-operator/`. Confirmed `next.config.ts` already sets `output: "standalone"` and `package.json` `build` script copies `.next/static` and `public` into `.next/standalone/`. Did NOT modify `next.config.ts` (per task constraint).
+    71→    71→- Created `/home/z/my-project/openshift/` with 12 files:
+    72→    72→  - `Dockerfile.web` — 3-stage build (deps → builder → runtime) on `node:20-alpine`. Installs bun (project uses bun.lock), runs `npm run build` (which already does the standalone asset copy per package.json). Runtime image chowns `.next/standalone`, `.next/static`, `public` to UID 1001, creates `/data` for SQLite PVC, uses `tini` as PID 1, `ENTRYPOINT ["/sbin/tini","--"]`, `CMD ["node","server.js"]`. Non-root (USER 1001) for local docker runs; relies on OpenShift `restricted` SCC for cluster runs. Documents that `output: "standalone"` is required (already present) without modifying next.config.ts.
+    73→    73→  - `Dockerfile.operator` — single-stage `python:3.12-slim`. Installs `tini` + `curl`, creates non-root user UID 1001, `pip install -r requirements.txt` (fastapi, uvicorn[standard], pydantic, kubernetes), copies `mini-services/renovate-operator/` into `/app`, `WORKDIR /app`, `EXPOSE 3030`, `CMD ["python","-m","uvicorn","app.main:app","--host","0.0.0.0","--port","3030"]`. Sets `PYTHONDONTWRITEBYTECODE=1`, `PYTHONUNBUFFERED=1` for clean `oc logs`.
+    74→    74→  - `00-namespace.yaml` — `ProjectRequest` (project.openshift.io/v1) for `renovate` with displayName/description annotations; plain `Namespace` (v1) for `renovate-jobs`.
+    75→    75→  - `01-rbac.yaml` — Three ServiceAccounts (`renovate-web` + `renovate-operator` in `renovate`, `renovate-runner` in `renovate-jobs`). One namespace-scoped `Role` in `renovate-jobs` granting the operator create/get/list/watch/delete/update/patch on `batch/jobs` and `configmaps`, get/list/watch on `secrets`, get/list/watch on `pods` and `pods/log`. One `RoleBinding` binding it to the `renovate-operator` SA. No ClusterRole.
+    76→    76→  - `02-configmap.yaml` — `renovate-operator-config` (SIMULATE_K8S=false, TARGET_NAMESPACE=renovate-jobs, SERVICE_ACCOUNT=renovate-runner, RENOVATE_IMAGE=renovate/renovate:39, BITBUCKET_WORKSPACE=my-workspace, GIT_PLATFORM=bitbucket, RENOVATE_ENDPOINT=https://api.bitbucket.org/2.0, RENOVATE_PLATFORM=bitbucket, LOG_FORMAT=json) and `renovate-web-config` (OPERATOR_URL=http://renovate-operator.renovate.svc:3030, NODE_ENV=production).
+    77→    77→  - `03-secret.yaml.example` — Template `renovate-secrets` Secret using `stringData` (so plain-text values can be pasted; Kubernetes stores as base64). Keys: BITBUCKET_OAUTH_CLIENT_ID, BITBUCKET_OAUTH_CLIENT_SECRET, RENOVATE_TOKEN, DATABASE_URL=file:/data/custom.db, NEXTAUTH_SECRET, NEXTAUTH_URL. Header comments explain both `oc create secret --from-literal=...` and base64-encoding methods. Tracked as `.example` so it's safe to commit.
+    78→    78→  - `04-web-deployment.yaml` — `apps/v1` Deployment `renovate-web` (2 replicas, rolling update), container image `image-registry.openshift-image-registry.svc:5000/renovate/renovate-web:latest`, port 3000, `envFrom` configMap `renovate-web-config` + secret `renovate-secrets`, explicit `env` for OPERATOR_URL/PORT/HOSTNAME, resources 100m/128Mi → 500m/512Mi, readiness+liveness httpGet `/` port http, PVC `renovate-web-data` mounted at `/data`, `runAsNonRoot: true` + `seccompProfile: RuntimeDefault` (no hardcoded UID so OpenShift `restricted` SCC works). Plus ClusterIP `Service` `renovate-web` port 3000→http, plus `Route` (route.openshift.io/v1) with edge TLS termination + insecureEdgeTerminationPolicy: Redirect, placeholder host `renovate-web-renovate.apps.example.com`, 60s HAProxy timeout annotation.
+    79→    79→  - `05-operator-deployment.yaml` — `apps/v1` Deployment `renovate-operator` (1 replica), image `image-registry.openshift-image-registry.svc:5000/renovate/renovate-operator:latest`, port 3030, `envFrom` configMap `renovate-operator-config` + secret `renovate-secrets`, `serviceAccountName: renovate-operator`, resources 100m/128Mi → 500m/512Mi, readiness+liveness httpGet `/healthz` port http. Plus ClusterIP `Service` `renovate-operator` port 3030→http.
+    80→    80→  - `06-pvc.yaml` — `PersistentVolumeClaim` `renovate-web-data` 1Gi ReadWriteOnce, Filesystem mode, lets OpenShift pick default StorageClass. Documents the SQLite-vs-RWO-with-2-replicas caveat.
+    81→    81→  - `07-renovate-job-template.yaml` — Entirely `#`-commented reference (0 non-empty YAML docs — verified safe for `oc apply`). Documents the exact Job manifest the operator generates at runtime: labels (`app=renovate, repository=<repo>, managed-by=renovate-operator`), `backoffLimit: 0`, `ttlSecondsAfterFinished: 86400`, `activeDeadlineSeconds: 3600`, `restartPolicy: Never`, `serviceAccountName: renovate-runner`, renovate container env (RENOVATE_PLATFORM, RENOVATE_ENDPOINT, RENOVATE_REPOSITORIES, RENOVATE_CONFIG_FILE=/opt/renovate/config.json, LOG_FORMAT=json, RENOVATE_TOKEN from secretKeyRef), busybox initContainer that decodes a base64 config into an emptyDir (matches `app/k8s.py`'s actual pattern), plus an alternative ConfigMap-mount pattern shown for reference.
+    82→    82→  - `README.md` — Full deploy guide: project layout tree, architecture ASCII diagram, prerequisites (oc CLI, OpenShift 4.11+, Bitbucket OAuth consumer, Renovate app password), 6-step deploy (namespaces → secret → RBAC/ConfigMaps/PVC → image build via `oc new-build --binary --strategy docker` or off-cluster docker push → deployments → verify), `oc apply -f openshift/` one-shot, web↔operator internal DNS explanation, Renovate Job lifecycle explanation, scaling notes (SQLite + RWO + 2 replicas caveat), security notes (`restricted` SCC, no hardcoded UID, RBAC namespace-scoped, image pinning, TLS edge termination, token rotation), troubleshooting table.
+    83→    83→  - `.gitignore` — Ignores `03-secret.yaml`, `*.secret.yaml`, `*.secret.yml`, `*.kubeconfig`, `kubeconfig*`, editor/OS noise.
+    84→    84→- Validated all YAML with `python3 -c "import yaml, glob; [list(yaml.safe_load_all(open(f))) for f in glob.glob('openshift/*.yaml')]"` — passed. Per-file breakdown: 00-namespace=2 docs, 01-rbac=5 docs, 02-configmap=2 docs, 03-secret.yaml.example=1 doc (verified separately since glob `*.yaml` doesn't match `.yaml.example`), 04-web-deployment=3 docs, 05-operator-deployment=2 docs, 06-pvc=1 doc, 07-renovate-job-template=0 docs (intentional — all comments). Total 15 non-empty manifest documents.
+    85→    85→- Constraints honored: `apps/v1` for Deployments (not DeploymentConfig), `v1` for Service/ConfigMap/Secret/SA/PVC, `route.openshift.io/v1` for Route, `rbac.authorization.k8s.io/v1` for Role/RoleBinding, `project.openshift.io/v1` for ProjectRequest. No hardcoded `runAsUser` (only `runAsNonRoot: true` + `seccompProfile`) so OpenShift `restricted` SCC works. Image references use `image-registry.openshift-image-registry.svc:5000/renovate/<name>:latest` placeholders. All resources carry `app.kubernetes.io/{name,component,managed-by}` labels.
+    86→    86→
+    87→    87→Stage Summary:
+    88→    88→- OpenShift deployment manifests + Dockerfiles complete under `/home/z/my-project/openshift/`. 12 files (2 Dockerfiles, 8 numbered YAML manifests, 1 YAML secret template, 1 README, 1 .gitignore). All YAML parses cleanly (15 non-empty docs + 1 commented reference). Deploy path: `oc apply -f openshift/00-namespace.yaml` → fill+apply `03-secret.yaml` → `oc apply -f openshift/` (skipping the `.example` and commented `07-` files) → `oc new-build --binary --strategy docker` for both images → `oc start-build` from repo root. Web pod reaches operator at `http://renovate-operator.renovate.svc:3030`; operator (SA `renovate-operator` in ns `renovate`) creates `batch/v1 Job` resources in ns `renovate-jobs` using the namespace-scoped Role/RoleBinding in `01-rbac.yaml`; each Job pod runs as SA `renovate-runner` with `renovate/renovate:39`, mounts `RENOVATE_TOKEN` from a Secret, auto-deletes after 24h via `ttlSecondsAfterFinished`. No ClusterRole/ClusterRoleBinding required. Works with OpenShift default `restricted` SCC (no `anyuid` needed).
+    89→    89→
+    90→    90→---
+    91→    91→Task ID: 4-7
+    92→    92→Agent: main
+    93→    93→Task: Build Next.js API routes + frontend (auth, repositories, onboarding-lists, jobs, admin, settings, dashboard), seed DB, verify with Agent Browser
+    94→    94→
+    95→    95→Work Log:
+    96→    96→- Built server lib: src/lib/auth.ts (HMAC session cookies, getCurrentUser/requireUser/requireRole), src/lib/rbac.ts (client-safe Role/ROLE_RANK/Permissions — split to avoid next/headers in client bundle), src/lib/operator.ts (Python operator HTTP client), src/lib/api.ts (json/audit helpers)
+    97→    97→- API routes: /api/auth/{session,login,logout,bitbucket/login,bitbucket/callback} (Bitbucket OAuth + demo fallback with group→role mapping), /api/repositories (+[id]) autodiscover filter CRUD, /api/onboarding-lists (+[id]) multiple onboarding PR configs CRUD, /api/jobs (+[id], [id]/logs, [id]/cancel) with operator integration, /api/admin/users (+[id]) role management, /api/admin/audit, /api/settings, /api/dashboard, /api/healthz
+    98→    98→- Split rbac.ts out of auth.ts to fix "next/headers in client component" error (client components import from @/lib/rbac)
+    99→    99→- Seed script scripts/seed.ts: 3 demo users (admin/ops/readonly) + 1 bitbucket user, 4 onboarding lists (Frontend/Backend-Python/Libraries/Minimal with distinct renovate.json + PR configs), 7 sample repos
+   100→   100→- Frontend: src/components/login.tsx (Bitbucket button + 3 demo role buttons + custom-user mapping), src/components/app-shell.tsx (sidebar nav, topbar with operator health pill + theme toggle + user/role/logout, sticky footer, mobile sheet nav, role-guarded nav), src/components/sections/{dashboard,repositories,onboarding-lists,jobs,admin,settings}.tsx, src/components/shared.tsx (RoleBadge/StatusBadge/list colors/time formatters), src/lib/client.ts (typed API client)
+   101→   101→- Theme: emerald-accent dark sidebar + light content, next-themes provider, custom scrollbar + log-terminal CSS
+   102→   102→- Ran `bun run lint` clean (fixed react-hooks/set-state-in-effect rules by computing effectiveSection during render + inlining interval)
+   103→   103→- Agent Browser verification (all passed): login as admin → dashboard stats + recent jobs; Repositories autodiscover filter (view/add/remove/toggle/reassign-onboarding-list/run/dry-run); Onboarding Lists (4 cards, edit/delete); Jobs (list + detail with live log streaming + trigger + cancel + PR link + config snapshot); Admin (users role management + audit log trail); Settings; RBAC enforcement (read-only: no Admin nav, no trigger/add buttons; operations: can trigger, cannot add repos, no Admin nav; admin: full access); mobile responsive (sidebar collapses → hamburger menu); sticky footer; no console errors
+   104→   104→- End-to-end job flow verified: trigger job → Python operator runs simulated renovate → status/logs sync back → SUCCESS with prUrl + packagesUpdated
+   105→   105→
+   106→   106→Stage Summary:
+   107→   107→- Full app working at http://localhost:3000, operator at http://localhost:3030
+   108→   108→- All requested features implemented: Bitbucket/repo auth, RBAC (admin sees all & manages, operations can start jobs, read-only view), autodiscover filter (add/remove repos that renovate handles), multiple onboarding PR lists (distinct config + PR per list), OpenShift deployment (Python operator + npm web)
+   109→   109→- Files: prisma/schema.prisma, src/lib/{auth,rbac,operator,api,client,db,utils}.ts, src/app/api/**, src/app/{page,layout}.tsx, src/components/{login,app-shell,shared,theme-provider}.tsx, src/components/sections/*.tsx, scripts/seed.ts, openshift/* (manifests+Dockerfiles), mini-services/renovate-operator/* (Python FastAPI)
+   110→   110→
+   111→   111→---
+   112→   112→Task ID: 2 (extension: Prometheus metrics + PVC log handling)
+   113→   113→Agent: general-purpose
+   114→   114→Task: Add Prometheus `/metrics` endpoint, structured log parsing (`/jobs/{id}/logs/structured`), and PVC-mounted log file reading to the existing Renovate Operator mini-service on port 3030.
+   115→   115→
+   116→   116→Work Log:
+   117→   117→- Read existing worklog (Task 1: Prisma; Task 2: Python operator + simulator + real-k8s path; Task 3: OpenShift manifests; Task 4-7: Next.js app). Confirmed operator lives at `mini-services/renovate-operator/` and runs as a daemon (pidfile `operator.pid`, `daemon.py` double-fork).
+   118→   118→- `pip3` (active venv `/home/z/.venv`, Python 3.12) already had `prometheus_client==0.24.1` installed (>=0.21 ✓); also added `prometheus_client>=0.21` to `requirements.txt` so fresh installs get it.
+   119→   119→- **New `app/metrics.py`**: dedicated `CollectorRegistry()` (NOT the module-global default) so `uvicorn --reload` can't accumulate duplicate-metric registrations. Calls `prometheus_client.disable_created_metrics()` to suppress the synthetic `*_created` gauge series. Defines all required metrics bound to the registry:
+   120→   120→  - Gauges: `renovate_operator_up` (set to 1), `renovate_operator_simulate`, `renovate_k8s_available`, `renovate_jobs_active`.
+   121→   121→  - Counters (labeled): `renovate_jobs_total{status}` (success|failed|cancelled), `renovate_logs_lines_total{level}` (info|warn|error|debug|fatal|other).
+   122→   122→  - Counters (unlabeled): `renovate_prs_created_total`, `renovate_packages_updated_total`.
+   123→   123→  - Histogram: `renovate_job_duration_seconds` with buckets `[5, 10, 30, 60, 120, 300, 600, 1800, 3600, +Inf]`.
+   124→   124→  - Helpers: `inc_job_total(status)`, `inc_log_line(level)` (normalizes `WARNING`→`warn`, unknown→`other`), `inc_pr_created()`, `inc_packages_updated(n)`, `observe_duration(seconds)`, `set_jobs_active(n)`, `set_simulate(flag)`, `set_k8s_available(flag)`, `render() -> bytes`. `METRICS_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"`.
+   125→   125→- **New `app/log_parser.py`**: `parse_log_line(raw, fallback_ts=None) -> dict | None` and `parse_log_text(text, fallback_ts=None) -> list[dict]`. Parsing rules:
+   126→   126→  - `^\s*(INFO|WARN|WARNING|ERROR|DEBUG|FATAL|TRACE)\s*:\s?(.*)$` captures level (WARNING normalized to WARN) + message.
+   127→   127→  - Lines starting with whitespace + a quoted JSON-ish key (`^\s+"[^"]+"\s*:`) are classified as DEBUG continuation with raw as message.
+   128→   128→  - Any other non-empty line is INFO continuation.
+   129→   129→  - Empty/whitespace lines return None (skipped by `parse_log_text` so `seq` stays dense, starting at 0).
+   130→   130→  - Timestamp: extracts a quoted ISO-8601 (`"2024-01-02T03:04:05.123Z"`) or `"time":"..."` field if present, else `fallback_ts`, else `datetime.utcnow()`. Output `ts` formatted as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+   131→   131→  - Output dict shape: `{seq, ts, level, message, raw}`.
+   132→   132→- **New `app/pvc_logs.py`**: `LOGS_PVC_MOUNT_PATH` env (default `/var/log/renovate`). `pvc_mounted()` returns `os.path.isdir(...)`. `read_job_log_from_pvc(job_id, k8s_job_name=None) -> str | None` looks for files in this order: `{jobId}.log`, `{sanitized(k8s_job_name)}.log`, `{k8s_job_name}.log`, `{sanitized(jobId)}.log`. Returns None if path isn't a dir or no file matches (graceful). Reads at most the **last 1 MiB** (`seek(-1MB, SEEK_END)` then `readline()` to drop partial first line, then `read()`); decodes utf-8 with `errors="replace"`.
+   133→   133→- **`app/models.py`** updates:
+   134→   134→  - `CapabilitiesResponse`: added `metrics_enabled: bool = Field(default=True, alias="metricsEnabled")` and `logs_pvc_mounted: bool = Field(default=False, alias="logsPvcMounted")` (with `populate_by_name=True` via `_BASE_CONFIG`).
+   135→   135→  - New `StructuredLogLine` model: `{seq, ts, level, message, raw}`.
+   136→   136→  - New `StructuredLogsResponse` model: `{jobId, source, lines, status, simulate}`.
+   137→   137→- **`app/simulator.py`** updates:
+   138→   138→  - Top-level `from app import log_parser, metrics` (no circular import — neither module imports k8s/simulator).
+   139→   139→  - The inner `append(line)` closure now also calls `log_parser.parse_log_line(line, fallback_ts=started_at)` and bumps `metrics.inc_log_line(parsed["level"])` so `renovate_logs_lines_total{level}` reflects every emitted line.
+   140→   140→  - Added 2 new `DEBUG:` lines after the existing `"renovateVersion"` continuation: `DEBUG: Loading repository config (repository=...)` and `DEBUG: Detected package files (repository=..., baseBranch=...)`.
+   141→   141→  - FAILED outcome path now emits `ERROR: Repository finished (repository=...) in error state` instead of `INFO:` (was already ERROR for the ERROR-outcome path; FAILED path now also satisfies the "for failed jobs an ERROR: line" requirement).
+   142→   142→  - New helper `_record_terminal_metrics(record)` calls `metrics.inc_job_total(status)` (lowercased), `inc_pr_created()` + `inc_packages_updated(n)` for SUCCESS, `observe_duration(ms/1000)` for SUCCESS/FAILED only (NOT cancelled — per spec), then `k8s.refresh_jobs_active_metric()`. Called at every terminal branch (ERROR, FAILED, SUCCESS).
+   143→   143→  - Calls `k8s.refresh_jobs_active_metric()` at job start so the `renovate_jobs_active` gauge reflects the new RUNNING job immediately.
+   144→   144→- **`app/k8s.py`** updates:
+   145→   145→  - New `refresh_jobs_active_metric()` helper: counts PENDING+RUNNING records in `_job_store` and calls `metrics.set_jobs_active(n)`. Wrapped in try/except so metrics can never crash callers.
+   146→   146→  - `create_simulated_job()` now calls `refresh_jobs_active_metric()` at the end (gauge goes up).
+   147→   147→  - `cancel_simulated_job()` now: bumps `renovate_logs_lines_total{level="warn"}` for the " WARN: Job cancelled by user" line, calls `metrics.inc_job_total("cancelled")`, calls `refresh_jobs_active_metric()` (gauge goes down). Does NOT observe duration per spec.
+   148→   148→- **`app/main.py`** updates:
+   149→   149→  - New imports: `Response` from fastapi, plus `log_parser`, `metrics`, `pvc_logs` from app, and `StructuredLogLine`, `StructuredLogsResponse` from app.models.
+   150→   150→  - `lifespan`: initializes `metrics.set_simulate(...)`, `metrics.set_k8s_available(...)`, `k8s.refresh_jobs_active_metric()` at startup so `/metrics` is meaningful before any job runs. Logs `pvc_mounted` status.
+   151→   151→  - New `GET /metrics` endpoint: refreshes the static gauges, returns `Response(content=metrics.render(), media_type=metrics.METRICS_CONTENT_TYPE)` (= `text/plain; version=0.0.4; charset=utf-8`).
+   152→   152→  - `GET /capabilities` now includes `metricsEnabled=true` and `logsPvcMounted=pvc_logs.pvc_mounted()`.
+   153→   153→  - `GET /` now lists `/metrics` and `/jobs/{jobId}/logs/structured` in the endpoints array, and the description mentions both.
+   154→   154→  - `GET /jobs/{jobId}/logs` (real-mode path) now tries PVC first (`pvc_logs.read_job_log_from_pvc`), then k8s pod logs, then in-memory. Simulate mode unchanged (in-memory buffer).
+   155→   155→  - New `GET /jobs/{jobId}/logs/structured`: in simulate mode parses `record.logs` with `log_parser.parse_log_text`; in real mode tries PVC (sets `source="pvc"` and caches back into `record.logs`), falls back to pod logs (`source="operator"`), falls back to in-memory. Returns `StructuredLogsResponse(jobId, source, lines, status, simulate)`.
+   156→   156→- **`requirements.txt`**: added `prometheus_client>=0.21`.
+   157→   157→- **`README.md`** updates:
+   158→   158→  - Env var table: added `LOGS_PVC_MOUNT_PATH` (default `/var/log/renovate`).
+   159→   159→  - `/capabilities` example now shows `metricsEnabled` and `logsPvcMounted` fields.
+   160→   160→  - `/jobs/{jobId}/logs` doc: added real-mode resolution order (PVC → pod → in-memory).
+   161→   161→  - New `/jobs/{jobId}/logs/structured` section: JSON shape + parsing rules + example.
+   162→   162→  - New `/metrics` section: full metric table (name/type/labels/description), note about dedicated `CollectorRegistry`, sample Prometheus `scrape_configs` YAML.
+   163→   163→  - New `## PVC log handling` section: env var, file-layout lookup order, 1 MiB tail behavior, OpenShift mounting notes (operator mounts `renovate-logs` PVC read-only at `/var/log/renovate`; renovate Job pods mount it read-write and write `<jobId>.log`).
+   164→   164→  - Project layout tree updated with the three new files (`log_parser.py`, `pvc_logs.py`, `metrics.py`).
+   165→   165→- **Daemon restart**: `python3 daemon.py --stop` (stopped pid=2675), then `python3 daemon.py` (started pid=6772). Verified `pgrep -f "uvicorn.*3030" | wc -l` = 1.
+   166→   166→- **Verification** (all 7 commands):
+   167→   167→  1. `GET /healthz` → `{"status":"ok","simulate":true,"version":"1.0.0"}` ✓
+   168→   168→  2. `GET /metrics | head -40` → shows `# HELP`/`# TYPE` for `renovate_operator_up`, `renovate_operator_simulate` (=1), `renovate_k8s_available` (=0), `renovate_jobs_active`, `renovate_jobs_total`, `renovate_logs_lines_total`, `renovate_prs_created_total`, `renovate_packages_updated_total`, `renovate_job_duration_seconds` (full bucket set) ✓
+   169→   169→  3. `GET /capabilities` → `{"simulate":true,"k8sAvailable":false,"renovateImage":"renovate/renovate:39","namespace":"renovate","metricsEnabled":true,"logsPvcMounted":false}` ✓
+   170→   170→  4. `POST /jobs` (metrics-test-1) → `{"jobId":"metrics-test-1","k8sJobName":"renovate-ws-repo-83a3fe63","status":"RUNNING","podName":"renovate-ws-repo-83a3fe63-pod"}` ✓
+   171→   171→  5. After 8s sleep, `GET /jobs/metrics-test-1/logs/structured | python3 -m json.tool | head -40` → 12 parsed lines with `seq` 0–11, levels `INFO`/`DEBUG`, `source:"operator"`, `status:"SUCCESS"`. DEBUG lines include the `"renovateVersion": "39.7.1"` continuation + the 2 new `DEBUG:` lines. PR info `prUrl=https://bitbucket.org/ws/repo/pull-requests/3936`, `packagesUpdated=6` ✓
+   172→   172→  6. `GET /metrics | grep -E "renovate_jobs_total|renovate_logs_lines_total|renovate_job_duration_seconds"` → `renovate_jobs_total{status="success"} 1.0`, `renovate_logs_lines_total{level="info"} 8.0`, `{level="debug"} 4.0`, `renovate_job_duration_seconds_count 1.0`, `_sum 2.42` ✓
+   173→   173→  7. `pgrep -f "uvicorn.*3030" | wc -l` → `1` ✓
+   174→   174→- **Bonus verification** (cancel + failed paths):
+   175→   175→  - Cancelled a second job (`metrics-cancel-1`) → `renovate_jobs_total{status="cancelled"} 1.0` incremented, `renovate_logs_lines_total{level="warn"} 1.0` incremented for the " WARN: Job cancelled by user" line, duration histogram NOT observed (count stayed at 1, then 2 after a failed job ran). ✓
+   176→   176→  - Ran a third job with a `jobId` known to yield FAILED outcome (`failed-probe-5`) → structured logs include `WARN: Branch ... exists but could not be updated` AND `ERROR: Repository finished (repository=ws/failed) in error state`; `renovate_jobs_total{status="failed"} 1.0` and `renovate_logs_lines_total{level="error"} 1.0` incremented; duration observed (histogram count = 2). ✓
+   177→   177→- **PVC unit test**: with `LOGS_PVC_MOUNT_PATH=/tmp/fake-renovate-logs`, wrote a `<jobId>.log` and verified `read_job_log_from_pvc` returns its content; with a 4 MiB file verified the tail-cap returns exactly 1 MiB (1048576 bytes) — bounded reads confirmed.
+   178→   178→- **Reload safety**: ran `from app import main, metrics` three times in fresh Python interpreters — no `Duplicated timeseries` errors (each load creates a fresh dedicated `CollectorRegistry`).
+   179→   179→- **Backwards compatibility**: existing `GET /jobs/{id}/logs`, `GET /jobs/{id}`, `POST /jobs/{id}/cancel`, `GET /healthz`, `POST /validate-config`, `GET /reference-configs` all still work and return their previous shapes (only `CapabilitiesResponse` gained two new optional fields, which is additive).
+   180→   180→
+   181→   181→Stage Summary:
+   182→   182→- Renovate Operator on port 3030 now exposes `GET /metrics` (Prometheus text exposition, dedicated `CollectorRegistry` to avoid reload duplicates) and `GET /jobs/{jobId}/logs/structured` (parsed `{seq,ts,level,message,raw}` lines). Three new modules: `app/metrics.py`, `app/log_parser.py`, `app/pvc_logs.py`. Simulator bumps per-level log-line counters and terminal-state job counters; the active-jobs gauge is recomputed on every job start/finish/cancel. The duration histogram observes only SUCCESS/FAILED completions (per spec). `/capabilities` gained `metricsEnabled:true` and `logsPvcMounted:<bool>`. Real-mode `/logs` and `/logs/structured` try the PVC (`${LOGS_PVC_MOUNT_PATH}/{jobId}.log`, last 1 MiB) first, then k8s pod logs, then in-memory; simulate mode uses the in-memory buffer only. Single uvicorn process on 3030 verified (`pgrep -f "uvicorn.*3030" | wc -l` = 1). OpenShift Deployment must mount the `renovate-logs` PVC read-only at `/var/log/renovate` for the operator, and the renovate Job pods mount it read-write and write `<jobId>.log` — the OpenShift manifests in `openshift/` are responsible for the actual wiring (this task only adds the read path on the operator side). All 7 verification commands pass; cancel and FAILED-outcome paths also verified.
+   183→   183→

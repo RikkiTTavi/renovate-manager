@@ -35,6 +35,8 @@ export async function PATCH(req: NextRequest) {
     'bitbucketWorkspace', 'adminGroup', 'operationsGroup',
     'renovateImage', 'renovateSchedule', 'dryRunDefault',
     'targetNamespace', 'serviceAccount', 'gitPlatform',
+    'logsPvc', 'logsPvcMountPath', 'logRetentionDays',
+    'prometheusUrl', 'grafanaUrl',
   ]) {
     if (body[k] !== undefined) data[k] = body[k]
   }

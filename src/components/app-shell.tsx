@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react'
 import {
   GitBranch, LayoutDashboard, FolderGit2, ListChecks, PlayCircle,
   ShieldCheck, Settings as SettingsIcon, LogOut, Menu, Sun, Moon,
-  Activity, ChevronRight,
+  Activity, ChevronRight, ScrollText, Gauge,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
@@ -23,10 +23,12 @@ import { DashboardSection } from '@/components/sections/dashboard'
 import { RepositoriesSection } from '@/components/sections/repositories'
 import { OnboardingListsSection } from '@/components/sections/onboarding-lists'
 import { JobsSection } from '@/components/sections/jobs'
+import { LogsSection } from '@/components/sections/logs'
+import { ObservabilitySection } from '@/components/sections/observability'
 import { AdminSection } from '@/components/sections/admin'
 import { SettingsSection } from '@/components/sections/settings'
 
-export type Section = 'dashboard' | 'repositories' | 'onboarding' | 'jobs' | 'admin' | 'settings'
+export type Section = 'dashboard' | 'repositories' | 'onboarding' | 'jobs' | 'logs' | 'observability' | 'admin' | 'settings'
 
 const NAV: Array<{
   id: Section
@@ -39,6 +41,8 @@ const NAV: Array<{
   { id: 'repositories', label: 'Repositories', icon: FolderGit2, minRole: 'READONLY', description: 'Autodiscover filter' },
   { id: 'onboarding', label: 'Onboarding Lists', icon: ListChecks, minRole: 'READONLY', description: 'PR configurations' },
   { id: 'jobs', label: 'Jobs', icon: PlayCircle, minRole: 'READONLY', description: 'Renovate runs' },
+  { id: 'logs', label: 'Logs', icon: ScrollText, minRole: 'READONLY', description: 'Log explorer' },
+  { id: 'observability', label: 'Observability', icon: Gauge, minRole: 'READONLY', description: 'Prometheus metrics' },
   { id: 'admin', label: 'Admin', icon: ShieldCheck, minRole: 'ADMIN', description: 'Users & audit log' },
   { id: 'settings', label: 'Settings', icon: SettingsIcon, minRole: 'READONLY', description: 'Operator config' },
 ]
@@ -173,6 +177,8 @@ export function AppShell({ user }: { user: SessionUser }) {
               {effectiveSection === 'repositories' && <RepositoriesSection user={user} />}
               {effectiveSection === 'onboarding' && <OnboardingListsSection user={user} />}
               {effectiveSection === 'jobs' && <JobsSection user={user} />}
+              {effectiveSection === 'logs' && <LogsSection user={user} onNavigate={go} />}
+              {effectiveSection === 'observability' && <ObservabilitySection user={user} />}
               {effectiveSection === 'admin' && user.role === 'ADMIN' && <AdminSection />}
               {effectiveSection === 'settings' && <SettingsSection user={user} />}
             </div>

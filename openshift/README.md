@@ -18,6 +18,8 @@ openshift/
 ├── 05-operator-deployment.yaml        # Operator Deployment + Service
 ├── 06-pvc.yaml                        # PVC for the web app's SQLite DB
 ├── 07-renovate-job-template.yaml      # REFERENCE: the Job the operator creates
+├── 08-servicemonitor.yaml             # ServiceMonitor for Prometheus Operator
+├── 09-logs-pvc.yaml                   # `renovate-logs` PVC (one per namespace)
 ├── README.md                          # this file
 └── .gitignore
 ```
@@ -120,12 +122,13 @@ oc create secret generic renovate-secrets -n renovate \
 > `secrets` verbs list if you choose this path; currently it only allows
 > `get/list/watch`).
 
-### 3. Apply RBAC, ConfigMaps, PVC
+### 3. Apply RBAC, ConfigMaps, PVCs
 
 ```bash
 oc apply -f openshift/01-rbac.yaml
 oc apply -f openshift/02-configmap.yaml
-oc apply -f openshift/06-pvc.yaml
+oc apply -f openshift/06-pvc.yaml      # web app SQLite PVC
+oc apply -f openshift/09-logs-pvc.yaml # shared renovate logs PVC (one per ns)
 ```
 
 ### 4. Build the images
@@ -171,7 +174,18 @@ oc apply -f openshift/04-web-deployment.yaml
 oc apply -f openshift/05-operator-deployment.yaml
 ```
 
-### 6. Verify
+### 6. Apply the ServiceMonitor (optional — requires Prometheus Operator)
+
+```bash
+oc apply -f openshift/08-servicemonitor.yaml
+```
+
+This requires OpenShift **user-workload monitoring** to be enabled (see the
+`## Observability` section below for the cluster config and a standalone
+Prometheus fallback). Applying the file is harmless even if you don't have
+the Prometheus Operator — it just won't be reconciled by anything.
+
+### 7. Verify
 
 ```bash
 oc get pods -n renovate
@@ -183,6 +197,18 @@ oc logs deploy/renovate-operator -n renovate
 # Hit the operator's health endpoint from inside the cluster:
 oc exec deploy/renovate-web -n renovate -- \
   curl -s http://renovate-operator.renovate.svc:3030/healthz
+
+# Check the operator's /metrics endpoint (Prometheus exposition):
+oc exec deploy/renovate-web -n renovate -- \
+  curl -s http://renovate-operator.renovate.svc:3030/metrics | head -20
+
+# Check the web app's /api/metrics endpoint:
+oc exec deploy/renovate-web -n renovate -- \
+  curl -s http://renovate-web.renovate.svc:3000/api/metrics | head -20
+
+# Confirm both PVCs are bound:
+oc get pvc renovate-logs -n renovate
+oc get pvc renovate-logs -n renovate-jobs
 ```
 
 The operator should return something like:
@@ -291,3 +317,198 @@ prefixes (`00-`, `01-`, ...) make `oc apply -f openshift/` apply in a sane
 order (though Kubernetes itself doesn't guarantee ordering — for safety apply
 secrets and PVCs before deployments). If you later want kustomize, drop a
 `kustomization.yaml` next to these files; nothing here prevents that.
+
+## Observability
+
+Both services expose Prometheus-format metrics:
+
+| Service            | Port | Path           | Source                                               |
+|---|---|---|---|
+| `renovate-operator` | 3030 | `/metrics`     | Python operator (`mini-services/renovate-operator/app/metrics.py`) |
+| `renovate-web`      | 3000 | `/api/metrics` | Next.js web app                                      |
+
+Both are configured via `METRICS_ENABLED=true` in their respective ConfigMaps
+(see `02-configmap.yaml`). Setting it to `false` disables the endpoint.
+
+### ServiceMonitor
+
+`08-servicemonitor.yaml` declares a single `ServiceMonitor` named
+`renovate-metrics` with two endpoints (one per service, both on the named
+Service port `http`). The ServiceMonitor lives in the `renovate` namespace
+and uses `namespaceSelector.matchNames: ["renovate"]`.
+
+### Enabling scraping on OpenShift
+
+The ServiceMonitor CRD is reconciled by the **Prometheus Operator**. On
+OpenShift this means you must enable **user-workload monitoring** so a
+dedicated Prometheus instance (in `openshift-user-workload-monitoring`)
+picks up ServiceMonitors from user namespaces. As a cluster admin:
+
+```bash
+oc edit configmap cluster-monitoring-config -n openshift-monitoring
+```
+
+Add (or merge):
+
+```yaml
+data:
+  config.yaml: |
+    enableUserWorkload: true
+```
+
+Within a minute or two the user-workload Prometheus pods appear:
+
+```bash
+oc get pods -n openshift-user-workload-monitoring
+```
+
+The Prometheus Operator in that namespace watches for `ServiceMonitor`
+resources in user namespaces (like `renovate`) and adds the corresponding
+scrape targets automatically. No `Prometheus` CR is needed in the user
+namespace — OpenShift's user-workload monitoring handles that for you.
+
+> Note: enabling user-workload monitoring is **NOT** the same as the
+> `openshift.io/node-selector` annotation. The annotation controls pod
+> placement; it has nothing to do with metrics scraping. The real
+> requirement is the cluster-monitoring-config change above (or installing
+> the Prometheus Operator yourself).
+
+### Standalone Prometheus (no Operator)
+
+If you run a plain Prometheus (no Prometheus Operator), skip the
+ServiceMonitor and add this to your `prometheus.yml`:
+
+```yaml
+scrape_configs:
+  - job_name: renovate-operator
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["renovate-operator.renovate.svc:3030"]
+  - job_name: renovate-web
+    metrics_path: /api/metrics
+    static_configs:
+      - targets: ["renovate-web.renovate.svc:3000"]
+```
+
+### Operator metrics exposed
+
+The Python operator (`app/metrics.py`) registers these on a dedicated
+`CollectorRegistry` (so `uvicorn --reload` doesn't double-register):
+
+| Metric                                | Type      | Labels              | Description                                  |
+|---|---|---|---|
+| `renovate_operator_up`                | Gauge     | —                   | 1 while the operator process is alive.       |
+| `renovate_operator_simulate`          | Gauge     | —                   | 1 in simulate mode, 0 in real-k8s mode.      |
+| `renovate_k8s_available`              | Gauge     | —                   | 1 if the in-cluster SA token works.          |
+| `renovate_jobs_active`                | Gauge     | —                   | Currently RUNNING + PENDING jobs.            |
+| `renovate_jobs_total`                 | Counter   | `status`            | success / failed / cancelled job count.      |
+| `renovate_logs_lines_total`           | Counter   | `level`             | info / warn / error / debug / fatal / other. |
+| `renovate_prs_created_total`          | Counter   | —                   | PRs opened by Renovate.                      |
+| `renovate_packages_updated_total`     | Counter   | —                   | Packages updated across all runs.            |
+| `renovate_job_duration_seconds`       | Histogram | —                   | Job wall-clock duration (SUCCESS/FAILED).    |
+
+The web app exposes a smaller set focused on the autodiscover filter
+(e.g. `renovate_repositories_total{active="true"}`). See the Next.js API
+route `src/app/api/metrics/route.ts` for the exact exposition.
+
+### Example PromQL queries
+
+```promql
+# Successful jobs per second (rate over 5m)
+rate(renovate_jobs_total{status="success"}[5m])
+
+# Currently running jobs
+renovate_jobs_active
+
+# p95 job duration in seconds
+histogram_quantile(0.95, sum(rate(renovate_job_duration_seconds_bucket[5m])) by (le))
+
+# Log lines per second, broken down by level
+sum by (level) (rate(renovate_logs_lines_total[5m]))
+
+# Active repos in the autodiscover filter (web metric)
+renovate_repositories_total{active="true"}
+```
+
+### Linking to your Prometheus / Grafana from the UI
+
+Setting `PROMETHEUS_URL` and `GRAFANA_URL` in `renovate-web-config`
+(see `02-configmap.yaml`) makes the web dashboard render deep links to
+those tools so operators can jump from a metric to the underlying query.
+
+## Log handling
+
+Renovate jobs produce logs in two ways:
+
+1. **stdout** — captured by the container runtime, accessible via
+   `oc logs job/<name> -n renovate-jobs` and proxied by the operator's
+   `GET /jobs/{jobId}/logs` endpoint (which falls back to the k8s pod-log
+   API when the PVC isn't mounted).
+2. **PVC file** (optional) — when the Job pod's `LOG_FILE` env points at
+   `/var/log/renovate/<jobId>.log`, the renovate entrypoint tees stdout to
+   that file on the shared `renovate-logs` PVC. This survives Job
+   auto-deletion (`ttlSecondsAfterFinished: 86400`), so you can still read
+   a finished Job's logs 24h+ after the pod is gone.
+
+### The `renovate-logs` PVC
+
+Because Kubernetes **does not allow cross-namespace PVC mounts**, the file
+`09-logs-pvc.yaml` creates **two** PVCs with the same name `renovate-logs`:
+
+| Namespace         | Mounted by                          | Mode | Purpose                                          |
+|---|---|---|---|
+| `renovate-jobs`   | each Renovate Job pod               | RW   | The Job writes `/var/log/renovate/<jobId>.log`.  |
+| `renovate`        | the `renovate-operator` Deployment  | RO   | The operator reads `<jobId>.log` to serve logs.  |
+
+Both PVCs use `accessModes: [ReadWriteMany]` (5 GiB each) so multiple Job
+pods can write concurrently and the operator can read them in parallel.
+
+> **Storage-class caveat**: ReadWriteMany requires a shared-file storage
+> class (NFS, CephFS, AWS EFS, Azure Files, GCP Filestore). OpenShift's
+> default block storage (EBS gp2/gp3-csi) does NOT support RWM. If your
+> cluster has no RWM storage class, either:
+>   (a) switch both PVCs to `ReadWriteOnce` and move the operator Deployment
+>       into the `renovate-jobs` namespace so it can mount the same PVC;
+>   (b) provision a shared-file storage class and set `storageClassName`
+>       in `09-logs-pvc.yaml`; or
+>   (c) skip the PVC log path entirely — the operator's `pvc_logs.py` falls
+>       back to the k8s pod-log API transparently.
+
+For the operator to actually see what the Jobs wrote, both PVCs MUST back
+the same physical share — that's only achievable with a RWX storage class.
+
+### How the operator finds a Job's log file
+
+The Python helper `mini-services/renovate-operator/app/pvc_logs.py` looks
+up the log file in this order (at the operator's read-only mount
+`/var/log/renovate`):
+
+1. `<jobId>.log`
+2. `<sanitized(k8sJobName)>.log`
+3. `<k8sJobName>.log`
+4. `<sanitized(jobId)>.log`
+
+It reads at most the **last 1 MiB** of the file (seek-then-readline to
+drop the partial first line) so a runaway log can't OOM the operator. The
+operator's `GET /jobs/{jobId}/logs` and `GET /jobs/{jobId}/logs/structured`
+both use this helper first in real mode, then fall back to pod logs, then
+to the in-memory simulator buffer.
+
+### Retention
+
+There's no built-in retention cron in this repo — once you've been running
+a while, the PVC will fill up. Two options:
+
+- Set `LOG_RETENTION_DAYS=30` on the operator Deployment (env var, read by
+  a future retention cron you run as a `CronJob` in the `renovate-jobs`
+  namespace — the operator's RBAC already covers ConfigMaps and Jobs so you
+  can extend it to delete old log files via a `Job` that mounts the PVC).
+- Rotate the PVC: snapshot → new PVC → delete old. Out of scope here.
+
+### Web UI
+
+The web app's **Jobs → detail** view streams structured logs (parsed into
+`{seq, ts, level, message, raw}`) via `GET /jobs/{jobId}/logs/structured`.
+The "Logs" tab in the UI calls this endpoint and renders a coloured
+terminal-style view. Logs come from the PVC (real mode) or the in-memory
+simulator (simulate mode) — transparent to the UI.

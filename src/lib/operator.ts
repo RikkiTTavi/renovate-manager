@@ -95,3 +95,45 @@ export async function operatorHealth(): Promise<{
   if (!res.ok) throw new Error(`Operator health failed: ${res.status}`)
   return res.json()
 }
+
+export async function operatorCapabilities(): Promise<{
+  simulate: boolean
+  k8sAvailable: boolean
+  renovateImage: string
+  namespace: string
+  metricsEnabled: boolean
+  logsPvcMounted: boolean
+}> {
+  const res = await opFetch('/capabilities')
+  if (!res.ok) throw new Error(`Operator capabilities failed: ${res.status}`)
+  return res.json()
+}
+
+export interface OperatorLogLine {
+  seq: number
+  ts: string
+  level: string // INFO|WARN|ERROR|DEBUG|FATAL|TRACE|OTHER
+  message: string
+  raw?: string
+}
+
+export interface OperatorStructuredLogs {
+  jobId: string
+  source: 'operator' | 'pvc'
+  lines: OperatorLogLine[]
+  status?: string
+  simulate?: boolean
+}
+
+export async function getOperatorStructuredLogs(jobId: string): Promise<OperatorStructuredLogs> {
+  const res = await opFetch(`/jobs/${encodeURIComponent(jobId)}/logs/structured`)
+  if (!res.ok) throw new Error(`Operator structured logs failed: ${res.status}`)
+  return res.json()
+}
+
+/** Fetch the operator's Prometheus exposition as raw text. */
+export async function getOperatorMetrics(): Promise<string> {
+  const res = await opFetch('/metrics', { headers: { Accept: 'text/plain' } })
+  if (!res.ok) throw new Error(`Operator metrics failed: ${res.status}`)
+  return res.text()
+}

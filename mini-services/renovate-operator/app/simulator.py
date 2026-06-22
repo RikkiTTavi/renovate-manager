@@ -8,6 +8,12 @@ Renovate log lines and a deterministic outcome so that re-querying the same
 The simulation is intentionally lightweight: it stages log lines over a few
 seconds via an :mod:`asyncio` task and writes the final status / PR metadata
 into the shared in-memory job store owned by :mod:`app.k8s`.
+
+Every emitted log line is also counted in the
+``renovate_logs_lines_total{level}`` Prometheus counter, and every job
+transition to a terminal state bumps ``renovate_jobs_total{status}`` (and,
+for SUCCESS, ``renovate_prs_created_total`` / ``renovate_packages_updated_total``)
+plus the ``renovate_job_duration_seconds`` histogram for SUCCESS/FAILED.
 """
 
 from __future__ import annotations
@@ -17,6 +23,8 @@ import hashlib
 import random
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
+
+from app import log_parser, metrics
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from app.k8s import JobRecord
@@ -87,6 +95,36 @@ RENOVATE_VERSION = "39.7.1"
 
 
 # ---------------------------------------------------------------------------
+# Metrics helpers
+# ---------------------------------------------------------------------------
+
+
+def _record_terminal_metrics(record: "JobRecord") -> None:
+    """Bump Prometheus counters/gauges when a job reaches a terminal state.
+
+    Called from every terminal branch (SUCCESS, FAILED, ERROR, CANCELLED).
+    ``renovate_job_duration_seconds`` is observed only for SUCCESS / FAILED
+    per the spec (cancelled jobs don't record a duration observation).
+    """
+    status = (record.status or "").lower()
+    metrics.inc_job_total(status)
+    if status == "success":
+        if record.pr_created:
+            metrics.inc_pr_created()
+        if record.packages_updated and record.packages_updated > 0:
+            metrics.inc_packages_updated(record.packages_updated)
+    if status in ("success", "failed") and record.duration_ms:
+        metrics.observe_duration(record.duration_ms / 1000.0)
+    # Refresh the active-jobs gauge so the counter reflects the new state.
+    try:
+        from app import k8s as _k8s
+
+        _k8s.refresh_jobs_active_metric()
+    except Exception:  # noqa: BLE001 — metrics must never crash the simulator
+        pass
+
+
+# ---------------------------------------------------------------------------
 # Main simulation coroutine
 # ---------------------------------------------------------------------------
 
@@ -112,10 +150,31 @@ async def run_simulated_job(record: "JobRecord") -> None:
 
     def append(line: str) -> None:
         record.logs += line + "\n"
+        # Bump the per-level Prometheus counter for every emitted line so
+        # ``renovate_logs_lines_total{level}`` reflects what the simulator
+        # actually produced. ``parse_log_line`` is tolerant — it never raises
+        # and returns None only for blank lines.
+        parsed = log_parser.parse_log_line(line, fallback_ts=started_at)
+        if parsed is not None:
+            metrics.inc_log_line(parsed["level"])
+
+    # Make sure the active-jobs gauge reflects this new RUNNING job before we
+    # emit any logs.
+    try:
+        from app import k8s as _k8s
+
+        _k8s.refresh_jobs_active_metric()
+    except Exception:  # noqa: BLE001
+        pass
 
     # ---- PENDING -> RUNNING ------------------------------------------------
     append(f" INFO: Repository started (repository={repo})")
     append(f'      "renovateVersion": "{RENOVATE_VERSION}"')
+    append(f"DEBUG: Loading repository config (repository={repo})")
+    append(
+        f"DEBUG: Detected package files (repository={repo}, "
+        f"baseBranch={record.base_branch})"
+    )
     await asyncio.sleep(rng.uniform(0.4, 0.9))
 
     # ---- ERROR early-exit path --------------------------------------------
@@ -130,6 +189,7 @@ async def run_simulated_job(record: "JobRecord") -> None:
         record.status = "FAILED"
         record.error_message = "authentication failed: invalid token"
         _finalize(record, started_at)
+        _record_terminal_metrics(record)
         return
 
     append(f" INFO: Dependency extraction complete (repository={repo})")
@@ -157,10 +217,13 @@ async def run_simulated_job(record: "JobRecord") -> None:
         append(
             '       "err": {"message": "branch is out of date with base branch"}'
         )
-        append(f" INFO: Repository finished (repository={repo}) in error state")
+        append(
+            f"ERROR: Repository finished (repository={repo}) in error state"
+        )
         record.status = "FAILED"
         record.error_message = "branch is out of date with base branch"
         _finalize(record, started_at)
+        _record_terminal_metrics(record)
         return
 
     # ---- SUCCESS -----------------------------------------------------------
@@ -199,6 +262,7 @@ async def run_simulated_job(record: "JobRecord") -> None:
     append(f" INFO: Repository finished (repository={repo}) in {duration_s}s")
     record.status = "SUCCESS"
     _finalize(record, started_at)
+    _record_terminal_metrics(record)
 
 
 def _finalize(record: "JobRecord", started_at: datetime) -> None:

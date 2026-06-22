@@ -61,6 +61,26 @@ export function listColor(name: string) {
   return LIST_COLOR_CLASS[name] || LIST_COLOR_CLASS.emerald
 }
 
+/** Tailwind classes for log level badges. */
+export const LOG_LEVEL_STYLE: Record<string, string> = {
+  INFO: 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300 border-sky-300/60',
+  DEBUG: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 border-slate-300/60',
+  WARN: 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border-amber-300/60',
+  WARNING: 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border-amber-300/60',
+  ERROR: 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 border-red-300/60',
+  FATAL: 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300 border-rose-300/60',
+  TRACE: 'bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-300 border-violet-300/60',
+  OTHER: 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400 border-zinc-300/60',
+}
+
+export function LogLevelBadge({ level, className }: { level: string; className?: string }) {
+  return (
+    <Badge variant="outline" className={cn('font-mono text-[10px] px-1.5 py-0 h-5', LOG_LEVEL_STYLE[level] || LOG_LEVEL_STYLE.OTHER, className)}>
+      {level}
+    </Badge>
+  )
+}
+
 export function relativeTime(iso: string | null | undefined): string {
   if (!iso) return '—'
   const d = new Date(iso)

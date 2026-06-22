@@ -79,6 +79,7 @@ nohup bun run dev > operator.log 2>&1 &
 | `LOG_LEVEL`           | `INFO`                        | Python logging level.                                                    |
 | `HOST`                | `0.0.0.0`                     | Bind host when launched via `python index.py`.                           |
 | `RELOAD`              | `false`                       | Enable uvicorn reload when launched via `python index.py`.               |
+| `LOGS_PVC_MOUNT_PATH` | `/var/log/renovate`           | Where the operator expects the `renovate-logs` PVC to be mounted (real mode). |
 
 > If `SIMULATE_K8S=false` but neither in-cluster config nor a kubeconfig is
 > available, the operator **automatically falls back to simulation** so it
@@ -106,9 +107,14 @@ Service info + list of endpoints.
   "simulate": true,
   "k8sAvailable": false,
   "renovateImage": "renovate/renovate:39",
-  "namespace": "renovate"
+  "namespace": "renovate",
+  "metricsEnabled": true,
+  "logsPvcMounted": false
 }
 ```
+`logsPvcMounted` is `true` when `LOGS_PVC_MOUNT_PATH` exists and is a directory
+(see [PVC log handling](#pvc-log-handling) below). `metricsEnabled` is always
+`true` — the `/metrics` endpoint is always available.
 
 ### `POST /jobs` — create + start a Renovate job
 
@@ -191,9 +197,97 @@ curl -X POST http://localhost:3030/jobs/test-1/cancel
 { "jobId": "test-1", "logs": "...", "status": "SUCCESS", "simulate": true }
 ```
 
+In **simulate** mode the buffer is whatever the simulator has produced. In
+**real** k8s mode the operator resolves the logs in this order:
+
+1. **PVC log file** at `${LOGS_PVC_MOUNT_PATH}/{jobId}.log` (or
+   `{sanitized-k8s-job-name}.log` as a fallback) — see
+   [PVC log handling](#pvc-log-handling).
+2. **Kubernetes pod log stream** (via `CoreV1Api.read_namespaced_pod_log`).
+3. **In-memory buffer** (whatever was cached when the job was created).
+
 Example:
 ```bash
 curl http://localhost:3030/jobs/test-1/logs
+```
+
+### `GET /jobs/{jobId}/logs/structured` — parsed Renovate log lines
+
+Same source-resolution order as `/logs` (PVC → pod → in-memory), but each
+line is parsed by `app/log_parser.py` into a structured object:
+
+```json
+{
+  "jobId": "test-1",
+  "source": "operator",
+  "status": "SUCCESS",
+  "simulate": true,
+  "lines": [
+    { "seq": 0, "ts": "2025-01-01T12:00:00.000Z", "level": "INFO",
+      "message": "Repository started (repository=ws/repo)",
+      "raw": " INFO: Repository started (repository=ws/repo)" },
+    { "seq": 1, "ts": "2025-01-01T12:00:00.000Z", "level": "DEBUG",
+      "message": "\"renovateVersion\": \"39.7.1\"",
+      "raw": "      \"renovateVersion\": \"39.7.1\"" }
+  ]
+}
+```
+
+`source` is `"pvc"` when the text came from a PVC log file, otherwise
+`"operator"` (in-memory buffer in simulate mode, or pod-log stream in real
+mode). Parsing rules (renovate / bunyan-ish text format):
+
+* ` INFO: <message>`, `DEBUG: <message>`, `ERROR: <message>`,
+  ` WARN: <message>`, `WARNING:` (normalized to `WARN`), `FATAL:`,
+  `TRACE:` → level + message captured from the line.
+* A line starting with whitespace + a quoted JSON-ish key
+  (`      "renovateVersion": "39.7.1"`) is classified as a `DEBUG`
+  continuation with the raw line as the message.
+* Any other non-empty line is classified as an `INFO` continuation.
+* Empty lines are skipped so the `seq` counter stays dense.
+* Timestamps: a quoted ISO-8601 timestamp
+  (`"2024-01-02T03:04:05.123Z"`) or a `"time":"..."` field is extracted if
+  present; otherwise the job start time is used; otherwise `utcnow()`.
+
+Example:
+```bash
+curl http://localhost:3030/jobs/test-1/logs/structured | python3 -m json.tool
+```
+
+### `GET /metrics` — Prometheus text-format metrics
+
+Prometheus text exposition (`Content-Type: text/plain; version=0.0.4;
+charset=utf-8`). Scrape with curl, Prometheus, or any OpenTelemetry collector
+that speaks the Prometheus text format.
+
+```bash
+curl http://localhost:3030/metrics
+```
+
+| Metric                                   | Type      | Labels          | Description                                                              |
+| ---------------------------------------- | --------- | --------------- | ------------------------------------------------------------------------ |
+| `renovate_operator_up`                   | gauge     | —               | `1` while the operator is up.                                            |
+| `renovate_operator_simulate`             | gauge     | —               | `1` in simulation mode, `0` if real k8s.                                 |
+| `renovate_k8s_available`                 | gauge     | —               | `1` if a real Kubernetes/OpenShift cluster is reachable.                 |
+| `renovate_jobs_active`                   | gauge     | —               | Number of PENDING+RUNNING jobs in the in-memory store.                   |
+| `renovate_jobs_total`                    | counter   | `status`        | Jobs that reached a terminal state, by `success\|failed\|cancelled`.     |
+| `renovate_logs_lines_total`              | counter   | `level`         | Log lines emitted by the simulator, by `info\|warn\|error\|debug\|fatal\|other`. |
+| `renovate_prs_created_total`             | counter   | —               | Total PRs created by simulated jobs.                                     |
+| `renovate_packages_updated_total`        | counter   | —               | Total packages updated across simulated jobs.                            |
+| `renovate_job_duration_seconds`          | histogram | —               | Duration (seconds) of completed SUCCESS / FAILED jobs. Buckets: `5, 10, 30, 60, 120, 300, 600, 1800, 3600, +Inf`. |
+
+The operator uses a **dedicated** `CollectorRegistry` (not the
+module-global default) so `uvicorn --reload` doesn't accumulate duplicate
+metric registrations between reloads.
+
+To scrape with Prometheus, add a scrape job like:
+
+```yaml
+scrape_configs:
+  - job_name: renovate-operator
+    static_configs:
+      - targets: ["renovate-operator.renovate.svc:3030"]
+    metrics_path: /metrics
 ```
 
 ### `POST /validate-config` — basic structural validation of a `renovate.json`
@@ -273,6 +367,61 @@ fallback.
 
 ---
 
+## PVC log handling
+
+In real-mode the operator prefers reading Renovate job logs from a
+**PVC-mounted file** over streaming them from the Kubernetes pod log API.
+This decouples log retrieval from pod lifetime (a job's pod may have already
+been garbage-collected by the time someone opens the log viewer) and gives
+the operator a stable, seek-able artifact.
+
+### Environment variable
+
+| Variable              | Default             | Description                                                  |
+| --------------------- | ------------------- | ------------------------------------------------------------ |
+| `LOGS_PVC_MOUNT_PATH` | `/var/log/renovate` | Where the operator expects the `renovate-logs` PVC to be mounted. |
+
+`/capabilities.logsPvcMounted` is `true` when this path exists and is a
+directory.
+
+### File layout
+
+The operator looks for a log file at, in order:
+
+1. `${LOGS_PVC_MOUNT_PATH}/{jobId}.log` — the **primary** location. The
+   Next.js app generates the `jobId` and passes it both to the operator
+   (when creating the job) and to the renovate Job pod (via an env var or
+   argument) so the pod can name its log file `<jobId>.log`.
+2. `${LOGS_PVC_MOUNT_PATH}/{sanitized-k8s-job-name}.log` — a fallback for
+   when only the k8s `Job` name (not the operator `jobId`) is known.
+3. `${LOGS_PVC_MOUNT_PATH}/{sanitized-jobId}.log` — last-ditch.
+
+The operator reads at most the **last 1 MiB** of the file (seeking to the end
+and reading backwards) so a runaway log can't OOM the operator. Reads are
+decoded utf-8 with `errors="replace"` so partial multi-byte sequences at the
+seek boundary don't raise.
+
+### OpenShift mounting notes
+
+The OpenShift manifests in `openshift/` are responsible for the actual
+mounting; this operator just expects to be able to read the path. The
+recommended wiring is:
+
+* Create a `PersistentVolumeClaim` named `renovate-logs` (RWO or RWX,
+  depending on how many renovate Job pods may write concurrently).
+* The **operator** Deployment mounts `renovate-logs` **read-only** at
+  `/var/log/renovate` (set via `LOGS_PVC_MOUNT_PATH` if you change it).
+* Each **Renovate Job** pod template mounts `renovate-logs` **read-write**
+  at the same path and writes its log output to `<jobId>.log`. (Renovate
+  itself can be pointed at the file via its `LOG_FILE` env var, or a small
+  wrapper script can `tee` its stdout there.)
+
+If the PVC isn't mounted, the operator silently falls back to the k8s pod
+log API and then to the in-memory buffer — so simulation / dev environments
+work without any PVC.
+
+---
+
 ## Project layout
 
 ```
@@ -283,9 +432,12 @@ mini-services/renovate-operator/
   index.py                 # python index.py entry point
   app/
     __init__.py
-    main.py                # FastAPI app + routes
+    main.py                # FastAPI app + routes (incl. /metrics, /logs/structured)
     k8s.py                 # Job manager (real + simulated) + in-memory store
     renovate_config.py     # build_renovate_config + default_configs + validator
-    simulator.py           # Simulated job execution + realistic logs
+    simulator.py           # Simulated job execution + realistic logs + metrics hooks
+    log_parser.py          # Parse Renovate (bunyan-ish) text logs into {seq,ts,level,...}
+    pvc_logs.py            # Read <jobId>.log from the mounted renovate-logs PVC
+    metrics.py             # Dedicated CollectorRegistry + counters/gauges/histograms
     models.py              # Pydantic v2 request/response models
 ```
