@@ -11,7 +11,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
-import { api, ApiError, type SessionUser, type AuthProviders } from '@/lib/client'
+import { api, ApiError, type SessionUser, type ProvidersResponse, type ProviderId } from '@/lib/client'
 import type { Role } from '@/lib/rbac'
 import { ROLE_LABEL } from '@/components/shared'
 import { toast } from 'sonner'
@@ -21,15 +21,15 @@ function LoginInner() {
   const params = useSearchParams()
   const oauthStatus = params.get('oauth')
   const [busy, setBusy] = useState<string | null>(null)
-  const [providers, setProviders] = useState<AuthProviders | null>(null)
+  const [providersResp, setProvidersResp] = useState<ProvidersResponse | null>(null)
   const [customUser, setCustomUser] = useState('')
   const [customGroups, setCustomGroups] = useState('')
   const [showCustom, setShowCustom] = useState(false)
 
   useEffect(() => {
     api.providers()
-      .then((r) => setProviders(r.providers))
-      .catch(() => setProviders(null))
+      .then((r) => setProvidersResp(r))
+      .catch(() => setProvidersResp(null))
   }, [])
 
   const oauthMessage =
@@ -82,61 +82,37 @@ function LoginInner() {
     }
   }
 
-  // Build the list of enabled provider buttons in display order.
-  // Bitbucket is always available (demo fallback). GitHub/GitLab/SAML only if enabled.
+  // Build the list of provider buttons from the server's `visible` array,
+  // which is already ordered + filtered by auth.config.yaml (visibleProviders +
+  // providerOrder) and the DB-enabled flags.
+  const PROVIDER_ICONS: Record<ProviderId, React.ReactNode> = {
+    bitbucket: <KeyRound className="h-4 w-4" />,
+    github: <Github className="h-4 w-4" />,
+    gitlab: <Gitlab className="h-4 w-4" />,
+    saml: <Fingerprint className="h-4 w-4" />,
+  }
   const providerButtons: Array<{
-    id: 'bitbucket' | 'github' | 'gitlab' | 'saml'
+    id: ProviderId
     label: string
     icon: React.ReactNode
     sublabel?: string
     configured: boolean
-  }> = []
-  if (providers) {
-    if (providers.bitbucket.enabled) {
-      providerButtons.push({
-        id: 'bitbucket',
-        label: 'Bitbucket',
-        icon: <KeyRound className="h-4 w-4" />,
-        sublabel: providers.bitbucket.configured ? undefined : 'demo mode',
-        configured: providers.bitbucket.configured,
-      })
-    }
-    if (providers.github.enabled) {
-      providerButtons.push({
-        id: 'github',
-        label: providers.github.label || 'GitHub Enterprise',
-        icon: <Github className="h-4 w-4" />,
-        sublabel: providers.github.url || undefined,
-        configured: providers.github.configured,
-      })
-    }
-    if (providers.gitlab.enabled) {
-      providerButtons.push({
-        id: 'gitlab',
-        label: providers.gitlab.label || 'GitLab',
-        icon: <Gitlab className="h-4 w-4" />,
-        sublabel: providers.gitlab.url || undefined,
-        configured: providers.gitlab.configured,
-      })
-    }
-    if (providers.saml.enabled) {
-      providerButtons.push({
-        id: 'saml',
-        label: providers.saml.label || 'SSO / SAML',
-        icon: <Fingerprint className="h-4 w-4" />,
-        sublabel: 'Active Directory',
-        configured: providers.saml.configured,
-      })
-    }
-  } else {
-    // While loading, show Bitbucket as default
-    providerButtons.push({
-      id: 'bitbucket',
-      label: 'Bitbucket',
-      icon: <KeyRound className="h-4 w-4" />,
-      configured: false,
-    })
-  }
+    enabled: boolean
+  }> = providersResp
+    ? providersResp.visible.map((p) => ({
+        id: p.id,
+        label: p.label,
+        icon: PROVIDER_ICONS[p.id],
+        sublabel:
+          p.id === 'bitbucket'
+            ? p.configured ? undefined : 'demo mode'
+            : p.id === 'saml'
+              ? 'Active Directory'
+              : p.url || undefined,
+        configured: p.configured,
+        enabled: p.enabled,
+      }))
+    : [{ id: 'bitbucket', label: 'Bitbucket', icon: PROVIDER_ICONS.bitbucket, configured: false, enabled: true }]
 
   return (
     <div className="min-h-screen flex flex-col bg-grid">
@@ -202,27 +178,39 @@ function LoginInner() {
                 </div>
               )}
 
-              {/* Provider buttons */}
+              {/* Provider buttons — ordered + filtered by auth.config.yaml */}
               <div className="space-y-2">
-                {providerButtons.map((p) => (
-                  <Button
-                    key={p.id}
-                    size="lg"
-                    variant={p.id === 'bitbucket' ? 'default' : 'outline'}
-                    className="w-full justify-start gap-3"
-                    onClick={() => handleProvider(p.id)}
-                    disabled={busy !== null}
-                  >
-                    {busy === p.id ? <Loader2 className="h-4 w-4 animate-spin" /> : p.icon}
-                    <span className="flex-1 text-left">
-                      Sign in with {p.label}
-                      {p.sublabel && <span className="block text-[10px] font-normal opacity-70">{p.sublabel}</span>}
-                    </span>
-                    {!p.configured && p.id !== 'bitbucket' && (
-                      <Badge variant="secondary" className="text-[9px]">not configured</Badge>
-                    )}
-                  </Button>
-                ))}
+                {providerButtons.map((p) => {
+                  const disabled = busy !== null || !p.enabled
+                  return (
+                    <Button
+                      key={p.id}
+                      size="lg"
+                      variant={p.id === 'bitbucket' ? 'default' : 'outline'}
+                      className="w-full justify-start gap-3"
+                      onClick={() => handleProvider(p.id)}
+                      disabled={disabled}
+                      title={!p.enabled ? 'This provider is disabled in Settings' : undefined}
+                    >
+                      {busy === p.id ? <Loader2 className="h-4 w-4 animate-spin" /> : p.icon}
+                      <span className="flex-1 text-left">
+                        Sign in with {p.label}
+                        {p.sublabel && <span className="block text-[10px] font-normal opacity-70">{p.sublabel}</span>}
+                      </span>
+                      {!p.configured && p.id !== 'bitbucket' && p.enabled && (
+                        <Badge variant="secondary" className="text-[9px]">not configured</Badge>
+                      )}
+                      {!p.enabled && (
+                        <Badge variant="secondary" className="text-[9px]">disabled</Badge>
+                      )}
+                    </Button>
+                  )
+                })}
+                {providerButtons.length === 0 && (
+                  <p className="text-xs text-muted-foreground text-center py-2">
+                    No login providers are visible. Check <code>auth.config.yaml</code>.
+                  </p>
+                )}
               </div>
 
               <div className="relative pt-1">
@@ -268,7 +256,7 @@ function LoginInner() {
                 </form>
               )}
 
-              {providers?.saml.enabled && providers.saml.configured && (
+              {providersResp?.providers.saml.enabled && providersResp.providers.saml.configured && providersResp.visible.some((p) => p.id === 'saml') && (
                 <div className="rounded-md border bg-muted/30 p-2.5 text-[11px] text-muted-foreground">
                   <Building2 className="h-3.5 w-3.5 inline mr-1.5" />
                   SAML SP metadata for your IdP: <a href="/api/auth/saml/metadata" target="_blank" rel="noreferrer" className="text-primary hover:underline font-mono">/api/auth/saml/metadata</a>

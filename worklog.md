@@ -303,3 +303,30 @@ Stage Summary:
 - GitHub Enterprise (on-prem): OAuth login via {url}/login/oauth/authorize, team → role mapping via /api/v3/orgs/{org}/teams. Repos with provider=github get platform+endpoint injected into renovate config.
 - GitLab self-hosted (on-prem): OAuth login via {url}/oauth/authorize, group → role mapping via /api/v4/groups. Repos with provider=gitlab get platform+endpoint injected.
 - Bitbucket remains the default; all 4 providers coexist and can be independently enabled/disabled by admins.
+
+---
+Task ID: yaml-auth-config
+Agent: main
+Task: Configure via YAML file which login alternatives to show on the login page + auto-login-as-reader toggle
+
+Work Log:
+- Installed js-yaml@5.0.0 (+ @types/js-yaml) as direct dependency.
+- Created auth.config.yaml at project root with 4 settings: autoLoginReader (bool), autoLoginReaderUsername, autoLoginReaderDisplayName, visibleProviders (list), providerOrder (list). Heavily commented for admins.
+- Created src/lib/auth-config.ts (server-only): getAuthConfig() reads the YAML (path overridable via AUTH_CONFIG_PATH env var), mtime-cached so it hot-reloads on file change without restart. orderedVisibleProviders() filters + sorts providers by the YAML config. Falls back to defaults on missing/invalid file.
+- Updated /api/auth/providers to return `visible` (ordered+filtered array), `autoLoginReader`, `autoLoginReaderUsername`, `configLoaded`, `configPath` alongside the full `providers` map.
+- Created /api/auth/auto-reader POST endpoint: creates/reuses a READONLY user (provider="auto-reader") and sets session. Returns 403 if autoLoginReader is disabled in YAML.
+- Updated src/app/page.tsx: if autoLoginReader=true and no existing session and no ?login=1 query, renders <AutoReaderBootstrap/> which POSTs to /api/auth/auto-reader, then reloads to render the app shell. ?login=1 forces the normal login page (used by the "Sign in" elevate button).
+- Created src/components/auto-reader-bootstrap.tsx: brief loading screen while the auto-reader session is created, then redirects to /.
+- Updated src/components/login.tsx: provider buttons now built from the server's `visible` array (YAML-ordered + filtered). Disabled providers show a "disabled" badge. Empty visible list shows a helpful message.
+- Updated src/components/app-shell.tsx: added "Sign in" button (LogIn icon) in the top bar when user.provider === 'auto-reader'. handleElevate() clears the session and redirects to /?login=1 so the user can authenticate with a real provider.
+- Created /api/auth/config GET endpoint (ADMIN only): returns the current YAML config values (read-only).
+- Added AuthConfigCard to settings.tsx: read-only view showing autoLoginReader status (ENABLED/DISABLED badge), visible providers, display order, config file path, and a note that edits hot-reload. Only visible to admins.
+- Updated client.ts: added ProviderId, VisibleProvider, ProvidersResponse types; providers() now returns ProvidersResponse.
+- Fixed js-yaml v5 import: uses `import * as yaml from 'js-yaml'` (v5 has no default export, only named exports like load/dump).
+- Restarted dev server (cleared .next cache) after the js-yaml install.
+- Agent Browser verification (all passed): login page (?login=1) shows only SAML/Bitbucket/GitLab (GitHub hidden per YAML) in YAML order; editing auth.config.yaml to hide gitlab → login page updates without restart (hot reload confirmed); enabling autoLoginReader=true → visiting / transparently signs in as "Guest Viewer" (READONLY, provider=auto-reader) and renders dashboard; top bar shows "Sign in" button for auto-reader users; clicking "Sign in" clears session and shows real login page at /?login=1; Settings page shows Auth Config card with ENABLED badge + visible providers + config path; no page/console errors; lint clean.
+
+Stage Summary:
+- auth.config.yaml (project root, overridable via AUTH_CONFIG_PATH env var) controls: which providers are visible on the login page (visibleProviders list), their display order (providerOrder list), and whether unauthenticated visitors are auto-signed-in as read-only (autoLoginReader). Hot-reloads on file mtime change — no restart needed. In OpenShift, mount from a ConfigMap.
+- Auto-reader mode: when enabled, visitors to / get a transparent READONLY session (provider="auto-reader") without seeing the login page. A "Sign in" button in the app shell top bar lets them elevate by clearing the session and showing the real login page at /?login=1.
+- Admin Settings page has a read-only "Auth configuration (YAML)" card showing the current YAML values (auto-reader status, visible providers, order, file path).

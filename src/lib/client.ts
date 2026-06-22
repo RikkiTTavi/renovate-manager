@@ -134,6 +134,27 @@ export interface AuthProviders {
   saml: { enabled: boolean; label: string; configured: boolean; issuer: string }
 }
 
+export type ProviderId = 'bitbucket' | 'github' | 'gitlab' | 'saml'
+
+export interface VisibleProvider {
+  id: ProviderId
+  enabled: boolean
+  label: string
+  configured: boolean
+  url?: string
+  issuer?: string
+  visible: true
+}
+
+export interface ProvidersResponse {
+  providers: AuthProviders
+  visible: VisibleProvider[]
+  autoLoginReader: boolean
+  autoLoginReaderUsername: string
+  configLoaded: boolean
+  configPath: string
+}
+
 export type LogLevel = 'INFO' | 'WARN' | 'ERROR' | 'DEBUG' | 'FATAL' | 'TRACE' | 'OTHER'
 
 export interface LogLine {
@@ -285,7 +306,7 @@ export const api = {
   samlLogin: () => {
     window.location.href = '/api/auth/saml/login'
   },
-  providers: () => req<{ providers: AuthProviders }>('/api/auth/providers'),
+  providers: () => req<ProvidersResponse>('/api/auth/providers'),
   dashboard: () => req<DashboardData>('/api/dashboard'),
   repositories: () => req<{ repositories: Repository[] }>('/api/repositories'),
   addRepository: (body: { fullName: string; project?: string; provider?: string; baseBranch?: string; onboardingListId?: string | null }) =>

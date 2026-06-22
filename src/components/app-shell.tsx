@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react'
 import {
   GitBranch, LayoutDashboard, FolderGit2, ListChecks, PlayCircle,
-  ShieldCheck, Settings as SettingsIcon, LogOut, Menu, Sun, Moon,
+  ShieldCheck, Settings as SettingsIcon, LogOut, LogIn, Menu, Sun, Moon,
   Activity, ChevronRight, ScrollText, Gauge,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -87,6 +87,16 @@ export function AppShell({ user }: { user: SessionUser }) {
     window.location.href = '/'
   }
 
+  /** Clear the auto-reader session and show the real login page. */
+  async function handleElevate() {
+    try {
+      await api.logout()
+    } catch {
+      /* ignore */
+    }
+    window.location.href = '/?login=1'
+  }
+
   const go = (s: Section) => {
     setSection(s)
     setMobileOpen(false)
@@ -163,6 +173,18 @@ export function AppShell({ user }: { user: SessionUser }) {
                   <span className="text-[11px] text-muted-foreground">@{user.username}</span>
                 </div>
                 <RoleBadge role={user.role} className="hidden sm:inline-flex" />
+                {user.provider === 'auto-reader' && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 gap-1.5"
+                    onClick={handleElevate}
+                    title="Clear the auto-reader session and sign in with a real account"
+                  >
+                    <LogIn className="h-3.5 w-3.5" />
+                    <span className="hidden md:inline">Sign in</span>
+                  </Button>
+                )}
                 <Button variant="ghost" size="icon" aria-label="Sign out" onClick={handleLogout}>
                   <LogOut className="h-4 w-4" />
                 </Button>

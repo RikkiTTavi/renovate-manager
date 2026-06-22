@@ -1,0 +1,46 @@
+# ============================================================================
+# Renovate Operator — Authentication configuration
+# ============================================================================
+#
+# This file controls which login options appear on the login page and whether
+# unauthenticated visitors are automatically signed in as read-only viewers.
+#
+# In OpenShift, mount this file from a ConfigMap at /app/auth.config.yaml
+# (or set the AUTH_CONFIG_PATH env var to the mounted path).
+#
+# Changes take effect on the next request (the file is re-read when its mtime
+# changes) — no restart required.
+# ----------------------------------------------------------------------------
+
+# When true, any visitor to "/" is automatically signed in as a read-only user
+# (role: READONLY) WITHOUT seeing the login page. They can still elevate by
+# clicking "Sign in" in the top bar (which clears the auto-reader session and
+# shows the real login page at /?login=1).
+#
+# Useful for read-only dashboards exposed on an internal network.
+autoLoginReader: false
+
+# Username + display name for the auto-logged-in read-only user.
+autoLoginReaderUsername: "anonymous-reader"
+autoLoginReaderDisplayName: "Anonymous Reader"
+
+# Which login buttons to show on the login page.
+# A button only appears if BOTH:
+#   1. the provider is listed here, AND
+#   2. the provider is enabled in Settings (DB) — except Bitbucket, which is
+#      always available (demo fallback).
+# Remove a provider from this list to hide its button entirely.
+visibleProviders:
+  - bitbucket
+  - github
+  - gitlab
+  - saml
+
+# Order of the buttons on the login page (top to bottom).
+# Providers not in visibleProviders are ignored. If omitted, the default order
+# is used: bitbucket, github, gitlab, saml.
+providerOrder:
+  - saml
+  - bitbucket
+  - github
+  - gitlab

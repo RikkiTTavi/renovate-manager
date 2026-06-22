@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import {
   Settings as SettingsIcon, RefreshCw, Loader2, Save, Sliders,
   Container, GitBranch, Users, Clock, ShieldAlert, ScrollText, Gauge, ExternalLink,
-  Fingerprint, Github, Gitlab, KeyRound, Building2,
+  Fingerprint, Github, Gitlab, KeyRound, Building2, FileCog, Eye, ShieldCheck,
 } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -409,6 +409,9 @@ export function SettingsSection({ user }: { user: SessionUser }) {
         </div>
       )}
 
+      {/* Auth Config (from auth.config.yaml — read-only) */}
+      <AuthConfigCard />
+
       {settings && (
         <Card>
           <CardHeader className="pb-3">
@@ -449,5 +452,122 @@ function StatusPill({ label, value }: { label: string; value: string }) {
       <span className="text-xs text-muted-foreground">{label}:</span>
       <Badge variant="secondary" className="font-mono text-xs">{value}</Badge>
     </div>
+  )
+}
+
+interface AuthConfigValues {
+  autoLoginReader: boolean
+  autoLoginReaderUsername: string
+  autoLoginReaderDisplayName: string
+  visibleProviders: string[]
+  providerOrder: string[]
+  sourcePath: string
+  loaded: boolean
+}
+
+function AuthConfigCard() {
+  const [cfg, setCfg] = useState<AuthConfigValues | null>(null)
+  const [loading, setLoading] = useState(true)
+
+  const load = async () => {
+    setLoading(true)
+    try {
+      const res = await fetch('/api/auth/config', { cache: 'no-store' })
+      if (res.ok) {
+        const data = await res.json()
+        setCfg(data.config)
+      }
+    } catch {
+      /* non-admins get 403 — just don't show the card */
+    } finally {
+      setLoading(false)
+    }
+  }
+  useEffect(() => { load() }, [])
+
+  if (loading) return <Skeleton className="h-48 w-full" />
+  if (!cfg) return null // user isn't admin
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <CardTitle className="text-base flex items-center gap-2"><FileCog className="h-4 w-4 text-primary" />Auth configuration (YAML)</CardTitle>
+            <CardDescription>Read-only view of auth.config.yaml — controls the login page</CardDescription>
+          </div>
+          <Button variant="outline" size="sm" onClick={load}>
+            <RefreshCw className="h-4 w-4" /> Reload
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {!cfg.loaded && (
+          <div className="rounded-md border border-amber-300/60 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+            Config file not found at <code className="font-mono">{cfg.sourcePath}</code>. Using defaults.
+          </div>
+        )}
+        <div className="rounded-lg border p-3 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <Eye className="h-5 w-5 text-muted-foreground" />
+            <div>
+              <div className="text-sm font-medium">Auto-login as reader</div>
+              <div className="text-xs text-muted-foreground">
+                {cfg.autoLoginReader
+                  ? `Visitors are automatically signed in as "${cfg.autoLoginReaderDisplayName}" (read-only)`
+                  : 'Visitors see the login page'}
+              </div>
+            </div>
+          </div>
+          <Badge variant={cfg.autoLoginReader ? 'default' : 'secondary'} className="text-[10px]">
+            {cfg.autoLoginReader ? 'ENABLED' : 'DISABLED'}
+          </Badge>
+        </div>
+
+        <div className="grid sm:grid-cols-2 gap-4">
+          <div>
+            <div className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2 flex items-center gap-1.5">
+              <Eye className="h-3.5 w-3.5" /> Visible providers
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {cfg.visibleProviders.map((p) => (
+                <Badge key={p} variant="outline" className="font-mono text-xs">{p}</Badge>
+              ))}
+              {cfg.visibleProviders.length === 0 && (
+                <span className="text-xs text-muted-foreground">none (login page hidden)</span>
+              )}
+            </div>
+          </div>
+          <div>
+            <div className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2 flex items-center gap-1.5">
+              <ShieldCheck className="h-3.5 w-3.5" /> Display order
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {cfg.providerOrder.map((p, i) => (
+                <Badge key={p} variant="secondary" className="font-mono text-xs">
+                  <span className="opacity-50 mr-1">{i + 1}.</span>{p}
+                </Badge>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-md bg-muted/40 p-3 text-xs text-muted-foreground space-y-1">
+          <div className="flex items-center justify-between">
+            <span>Config file path</span>
+            <code className="font-mono">{cfg.sourcePath}</code>
+          </div>
+          {cfg.autoLoginReader && (
+            <div className="flex items-center justify-between">
+              <span>Auto-reader username</span>
+              <code className="font-mono">{cfg.autoLoginReaderUsername}</code>
+            </div>
+          )}
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Edit <code className="font-mono">auth.config.yaml</code> on the server (or the mounted ConfigMap in OpenShift) to change these values. Changes take effect on the next request — no restart needed.
+        </p>
+      </CardContent>
+    </Card>
   )
 }
