@@ -1,13 +1,17 @@
 'use client'
 
-import { useState, Suspense } from 'react'
+import { useState, useEffect, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { GitBranch, ShieldCheck, Wrench, Eye, ArrowRight, Loader2, KeyRound } from 'lucide-react'
+import {
+  GitBranch, ShieldCheck, Wrench, Eye, ArrowRight, Loader2, KeyRound,
+  Github, Gitlab, Building2, Fingerprint,
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
-import { api, ApiError, type SessionUser } from '@/lib/client'
+import { api, ApiError, type SessionUser, type AuthProviders } from '@/lib/client'
 import type { Role } from '@/lib/rbac'
 import { ROLE_LABEL } from '@/components/shared'
 import { toast } from 'sonner'
@@ -16,35 +20,52 @@ function LoginInner() {
   const router = useRouter()
   const params = useSearchParams()
   const oauthStatus = params.get('oauth')
-  const [busy, setBusy] = useState<Role | 'user' | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [providers, setProviders] = useState<AuthProviders | null>(null)
   const [customUser, setCustomUser] = useState('')
   const [customGroups, setCustomGroups] = useState('')
   const [showCustom, setShowCustom] = useState(false)
+
+  useEffect(() => {
+    api.providers()
+      .then((r) => setProviders(r.providers))
+      .catch(() => setProviders(null))
+  }, [])
 
   const oauthMessage =
     oauthStatus === 'unconfigured'
       ? 'Bitbucket OAuth is not configured — using demo sign-in. In production, set BITBUCKET_OAUTH_CLIENT_ID/SECRET.'
       : oauthStatus === 'error'
         ? `Bitbucket sign-in failed (${params.get('msg') || 'unknown'}). Try a demo login.`
-        : null
+        : oauthStatus === 'saml_unconfigured'
+          ? 'SAML/SSO is not enabled. An admin must configure it in Settings.'
+          : oauthStatus === 'saml_error'
+            ? `SAML sign-in failed (${params.get('msg') || 'unknown'}). Check your IdP / SP metadata.`
+            : oauthStatus === 'github_error'
+              ? `GitHub sign-in failed (${params.get('msg') || 'unknown'}).`
+              : oauthStatus === 'gitlab_error'
+                ? `GitLab sign-in failed (${params.get('msg') || 'unknown'}).`
+                : null
 
   async function handleDemo(role: Role) {
-    setBusy(role)
+    setBusy(`demo-${role}`)
     try {
       await api.demoLogin(role)
-      router.refresh()
-      // force a full reload so server components re-evaluate session
-      window.location.href = '/'
+      window.location.assign('/')
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : 'Sign-in failed')
       setBusy(null)
     }
   }
 
-  async function handleBitbucket(role: Role) {
-    setBusy(role)
-    // hits /api/auth/bitbucket/login?demo=ROLE → redirect to callback → sets session → redirect /
-    window.location.href = `/api/auth/bitbucket/login?demo=${role}`
+  function handleProvider(provider: 'bitbucket' | 'github' | 'gitlab' | 'saml') {
+    setBusy(provider)
+    const url =
+      provider === 'bitbucket' ? '/api/auth/bitbucket/login?demo=ADMIN'
+      : provider === 'github' ? '/api/auth/github/login?demo=ADMIN'
+      : provider === 'gitlab' ? '/api/auth/gitlab/login?demo=ADMIN'
+      : '/api/auth/saml/login'
+    window.location.assign(url)
   }
 
   async function handleCustomUser(e: React.FormEvent) {
@@ -52,16 +73,69 @@ function LoginInner() {
     if (!customUser.trim()) return
     setBusy('user')
     try {
-      const groups = customGroups
-        .split(',')
-        .map((g) => g.trim())
-        .filter(Boolean)
+      const groups = customGroups.split(',').map((g) => g.trim()).filter(Boolean)
       await api.userLogin(customUser.trim(), groups)
-      window.location.href = '/'
+      window.location.assign('/')
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : 'Sign-in failed')
       setBusy(null)
     }
+  }
+
+  // Build the list of enabled provider buttons in display order.
+  // Bitbucket is always available (demo fallback). GitHub/GitLab/SAML only if enabled.
+  const providerButtons: Array<{
+    id: 'bitbucket' | 'github' | 'gitlab' | 'saml'
+    label: string
+    icon: React.ReactNode
+    sublabel?: string
+    configured: boolean
+  }> = []
+  if (providers) {
+    if (providers.bitbucket.enabled) {
+      providerButtons.push({
+        id: 'bitbucket',
+        label: 'Bitbucket',
+        icon: <KeyRound className="h-4 w-4" />,
+        sublabel: providers.bitbucket.configured ? undefined : 'demo mode',
+        configured: providers.bitbucket.configured,
+      })
+    }
+    if (providers.github.enabled) {
+      providerButtons.push({
+        id: 'github',
+        label: providers.github.label || 'GitHub Enterprise',
+        icon: <Github className="h-4 w-4" />,
+        sublabel: providers.github.url || undefined,
+        configured: providers.github.configured,
+      })
+    }
+    if (providers.gitlab.enabled) {
+      providerButtons.push({
+        id: 'gitlab',
+        label: providers.gitlab.label || 'GitLab',
+        icon: <Gitlab className="h-4 w-4" />,
+        sublabel: providers.gitlab.url || undefined,
+        configured: providers.gitlab.configured,
+      })
+    }
+    if (providers.saml.enabled) {
+      providerButtons.push({
+        id: 'saml',
+        label: providers.saml.label || 'SSO / SAML',
+        icon: <Fingerprint className="h-4 w-4" />,
+        sublabel: 'Active Directory',
+        configured: providers.saml.configured,
+      })
+    }
+  } else {
+    // While loading, show Bitbucket as default
+    providerButtons.push({
+      id: 'bitbucket',
+      label: 'Bitbucket',
+      icon: <KeyRound className="h-4 w-4" />,
+      configured: false,
+    })
   }
 
   return (
@@ -85,12 +159,12 @@ function LoginInner() {
             <p className="text-muted-foreground leading-relaxed">
               A self-hosted Renovate operator that lets you curate exactly which repositories
               receive PRs via an autodiscover filter, assign each repo to a distinct onboarding
-              list, and run jobs in your OpenShift cluster — all behind Bitbucket authentication
-              and granular role-based access.
+              list, and run jobs in your OpenShift cluster — behind SSO/SAML, Bitbucket, GitHub,
+              or GitLab authentication with role-based access.
             </p>
             <div className="grid grid-cols-1 gap-3 mt-2">
-              <Feature icon={<ShieldCheck className="h-4 w-4" />} title="Bitbucket auth + RBAC">
-                Admin, Operations, and Read-only roles mapped from your Bitbucket groups.
+              <Feature icon={<Fingerprint className="h-4 w-4" />} title="SSO/SAML + multi-provider auth">
+                SAML SSO with AD group → role mapping. Plus Bitbucket, GitHub Enterprise &amp; GitLab self-hosted.
               </Feature>
               <Feature icon={<Eye className="h-4 w-4" />} title="Autodiscover filter">
                 Whitelist the repos Renovate touches — only listed repos get PRs.
@@ -118,31 +192,40 @@ function LoginInner() {
               </div>
               <CardTitle className="hidden lg:block">Sign in</CardTitle>
               <CardDescription>
-                Authenticate with Bitbucket to manage Renovate across your repositories.
+                Authenticate with your configured identity provider to manage Renovate.
               </CardDescription>
             </CardHeader>
-            <CardContent className="space-y-4">
+            <CardContent className="space-y-3">
               {oauthMessage && (
                 <div className="rounded-md border border-amber-300/60 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
                   {oauthMessage}
                 </div>
               )}
 
-              <Button
-                size="lg"
-                className="w-full"
-                onClick={() => handleBitbucket('ADMIN')}
-                disabled={busy !== null}
-              >
-                {busy && busy !== 'user' ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <KeyRound className="h-4 w-4" />
-                )}
-                Sign in with Bitbucket
-              </Button>
+              {/* Provider buttons */}
+              <div className="space-y-2">
+                {providerButtons.map((p) => (
+                  <Button
+                    key={p.id}
+                    size="lg"
+                    variant={p.id === 'bitbucket' ? 'default' : 'outline'}
+                    className="w-full justify-start gap-3"
+                    onClick={() => handleProvider(p.id)}
+                    disabled={busy !== null}
+                  >
+                    {busy === p.id ? <Loader2 className="h-4 w-4 animate-spin" /> : p.icon}
+                    <span className="flex-1 text-left">
+                      Sign in with {p.label}
+                      {p.sublabel && <span className="block text-[10px] font-normal opacity-70">{p.sublabel}</span>}
+                    </span>
+                    {!p.configured && p.id !== 'bitbucket' && (
+                      <Badge variant="secondary" className="text-[9px]">not configured</Badge>
+                    )}
+                  </Button>
+                ))}
+              </div>
 
-              <div className="relative">
+              <div className="relative pt-1">
                 <div className="absolute inset-0 flex items-center">
                   <span className="w-full border-t" />
                 </div>
@@ -152,9 +235,9 @@ function LoginInner() {
               </div>
 
               <div className="grid grid-cols-3 gap-2">
-                <DemoButton role="ADMIN" icon={<ShieldCheck className="h-4 w-4" />} busy={busy} onClick={handleDemo} />
-                <DemoButton role="OPERATIONS" icon={<Wrench className="h-4 w-4" />} busy={busy} onClick={handleDemo} />
-                <DemoButton role="READONLY" icon={<Eye className="h-4 w-4" />} busy={busy} onClick={handleDemo} />
+                <DemoButton role="ADMIN" icon={<ShieldCheck className="h-4 w-4" />} busy={busy?.startsWith('demo-') ? busy as Role : null} onClick={handleDemo} />
+                <DemoButton role="OPERATIONS" icon={<Wrench className="h-4 w-4" />} busy={busy?.startsWith('demo-') ? busy as Role : null} onClick={handleDemo} />
+                <DemoButton role="READONLY" icon={<Eye className="h-4 w-4" />} busy={busy?.startsWith('demo-') ? busy as Role : null} onClick={handleDemo} />
               </div>
 
               <button
@@ -162,13 +245,13 @@ function LoginInner() {
                 onClick={() => setShowCustom((v) => !v)}
                 className="text-xs text-muted-foreground hover:text-foreground underline underline-offset-4"
               >
-                {showCustom ? 'Hide' : 'Sign in as a mapped Bitbucket user'}
+                {showCustom ? 'Hide' : 'Sign in as a mapped user'}
               </button>
 
               {showCustom && (
                 <form onSubmit={handleCustomUser} className="space-y-3 rounded-lg border bg-muted/30 p-3">
                   <div className="space-y-1.5">
-                    <Label htmlFor="cu" className="text-xs">Bitbucket username</Label>
+                    <Label htmlFor="cu" className="text-xs">Username</Label>
                     <Input id="cu" value={customUser} onChange={(e) => setCustomUser(e.target.value)} placeholder="e.g. alice" />
                   </div>
                   <div className="space-y-1.5">
@@ -184,10 +267,17 @@ function LoginInner() {
                   </Button>
                 </form>
               )}
+
+              {providers?.saml.enabled && providers.saml.configured && (
+                <div className="rounded-md border bg-muted/30 p-2.5 text-[11px] text-muted-foreground">
+                  <Building2 className="h-3.5 w-3.5 inline mr-1.5" />
+                  SAML SP metadata for your IdP: <a href="/api/auth/saml/metadata" target="_blank" rel="noreferrer" className="text-primary hover:underline font-mono">/api/auth/saml/metadata</a>
+                </div>
+              )}
             </CardContent>
             <CardFooter className="text-xs text-muted-foreground justify-between">
               <span>Python + Next.js · OpenShift</span>
-              <span>v1.0</span>
+              <span>v1.1</span>
             </CardFooter>
           </Card>
         </div>
@@ -219,7 +309,7 @@ function DemoButton({
 }: {
   role: Role
   icon: React.ReactNode
-  busy: Role | 'user' | null
+  busy: Role | null
   onClick: (r: Role) => void
 }) {
   return (
@@ -228,7 +318,7 @@ function DemoButton({
       variant="outline"
       className="flex-col h-auto py-2.5 gap-1.5"
       onClick={() => onClick(role)}
-      disabled={busy !== null}
+      disabled={busy !== null && busy !== role}
     >
       {busy === role ? <Loader2 className="h-4 w-4 animate-spin" /> : icon}
       <span className="text-[11px]">{ROLE_LABEL[role]}</span>

@@ -100,6 +100,38 @@ export interface Settings {
   // Observability
   prometheusUrl: string
   grafanaUrl: string
+  // SAML / SSO
+  samlEnabled: boolean
+  samlIssuer: string
+  samlEntryPoint: string
+  samlCert: string
+  samlIdpEntityId: string
+  samlGroupsAttribute: string
+  samlAdminGroups: string
+  samlOperationsGroups: string
+  samlWantAssertionsSigned: boolean
+  // GitHub Enterprise
+  githubEnabled: boolean
+  githubUrl: string
+  githubClientId: string
+  githubClientSecret: string
+  githubOrg: string
+  githubAdminGroups: string
+  githubOperationsGroups: string
+  // GitLab self-hosted
+  gitlabEnabled: boolean
+  gitlabUrl: string
+  gitlabClientId: string
+  gitlabClientSecret: string
+  gitlabAdminGroups: string
+  gitlabOperationsGroups: string
+}
+
+export interface AuthProviders {
+  bitbucket: { enabled: boolean; label: string; configured: boolean }
+  github: { enabled: boolean; label: string; configured: boolean; url: string }
+  gitlab: { enabled: boolean; label: string; configured: boolean; url: string }
+  saml: { enabled: boolean; label: string; configured: boolean; issuer: string }
 }
 
 export type LogLevel = 'INFO' | 'WARN' | 'ERROR' | 'DEBUG' | 'FATAL' | 'TRACE' | 'OTHER'
@@ -244,9 +276,19 @@ export const api = {
   bitbucketLogin: (role: Role) => {
     window.location.href = `/api/auth/bitbucket/login?demo=${role}`
   },
+  githubLogin: (role: Role) => {
+    window.location.href = `/api/auth/github/login?demo=${role}`
+  },
+  gitlabLogin: (role: Role) => {
+    window.location.href = `/api/auth/gitlab/login?demo=${role}`
+  },
+  samlLogin: () => {
+    window.location.href = '/api/auth/saml/login'
+  },
+  providers: () => req<{ providers: AuthProviders }>('/api/auth/providers'),
   dashboard: () => req<DashboardData>('/api/dashboard'),
   repositories: () => req<{ repositories: Repository[] }>('/api/repositories'),
-  addRepository: (body: { fullName: string; project?: string; baseBranch?: string; onboardingListId?: string | null }) =>
+  addRepository: (body: { fullName: string; project?: string; provider?: string; baseBranch?: string; onboardingListId?: string | null }) =>
     req<{ repository: Repository }>('/api/repositories', { method: 'POST', body: JSON.stringify(body) }),
   updateRepository: (id: string, body: Partial<{ active: boolean; onboardingListId: string | null; baseBranch: string }>) =>
     req<{ repository: Repository }>(`/api/repositories/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),

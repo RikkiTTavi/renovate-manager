@@ -435,9 +435,123 @@ mini-services/renovate-operator/
     main.py                # FastAPI app + routes (incl. /metrics, /logs/structured)
     k8s.py                 # Job manager (real + simulated) + in-memory store
     renovate_config.py     # build_renovate_config + default_configs + validator
+                           #   + platform_endpoint_for helper (multi-provider)
     simulator.py           # Simulated job execution + realistic logs + metrics hooks
     log_parser.py          # Parse Renovate (bunyan-ish) text logs into {seq,ts,level,...}
     pvc_logs.py            # Read <jobId>.log from the mounted renovate-logs PVC
     metrics.py             # Dedicated CollectorRegistry + counters/gauges/histograms
     models.py              # Pydantic v2 request/response models
 ```
+
+---
+
+## Multi-provider support
+
+The operator can target **Bitbucket**, **GitHub Enterprise**, and **GitLab
+self-hosted** repositories — not just Bitbucket. Each `POST /jobs` request
+optionally carries two extra fields so the operator can wire the right
+`RENOVATE_PLATFORM` / `RENOVATE_ENDPOINT` into the Renovate Job it creates:
+
+| Field       | Type   | Default      | Allowed / example                                                        |
+| ----------- | ------ | ------------ | ------------------------------------------------------------------------ |
+| `platform`  | string | `"bitbucket"` | `"bitbucket"` \| `"github"` \| `"gitlab"`                               |
+| `endpoint`  | string | `null`       | The git platform's API URL, e.g. `https://api.bitbucket.org/2.0`, `https://github.example.com/api/v3`, `https://gitlab.example.com/api/v4` |
+
+Both fields are optional with sensible defaults, so existing callers that
+omit them keep working exactly as before (Bitbucket + the global default
+endpoint).
+
+### What the operator does with them
+
+- In **real** k8s mode, the renovate container gets:
+  - `RENOVATE_PLATFORM` = `platform` (lowercased), always set.
+  - `RENOVATE_ENDPOINT` = `endpoint`, **only** set when provided (so we don't
+    clobber renovate's per-platform defaults with a stale global value).
+  - `RENOVATE_TOKEN` still comes from the same `tokenSecretRef` Secret
+    (unchanged).
+  - The same `platform` / `endpoint` are also injected into the mounted
+    `config.json` (defensively — only if the caller's `renovateConfig` didn't
+    already set them) so renovate picks them up even if env vars are ignored.
+- In **simulation** mode the simulator emits a one-line
+  `DEBUG: Using platform=… endpoint=…` log line near the start of every job
+  so the multi-provider context is visible in the log viewer. The simulated
+  PR URL also becomes platform-appropriate (`/pull/N` for GitHub,
+  `/-/merge_requests/N` for GitLab, `/pull-requests/N` for Bitbucket).
+
+### Token / Secret keys per platform
+
+A single Secret (referenced by `tokenSecretRef`, e.g. `renovate-secrets`)
+holds the platform credential under the **`token`** key — read into the
+`RENOVATE_TOKEN` env var. Renovate reads `RENOVATE_TOKEN` for all platforms,
+so you do **not** need separate `RENOVATE_GITHUB_TOKEN` /
+`RENOVATE_GITLAB_TOKEN` env vars as long as `RENOVATE_TOKEN` is populated.
+
+The token value should be:
+
+| Platform | Credential type                                   | Required scope  |
+| -------- | ------------------------------------------------- | --------------- |
+| bitbucket | Bitbucket app password                           | `repository:write` (PRs) |
+| github    | GitHub Personal Access Token (PAT)               | `repo`          |
+| gitlab    | GitLab Personal Access Token (PAT)               | `api`           |
+
+(If you prefer per-platform env var names, the renovate image also accepts
+`RENOVATE_GITHUB_TOKEN` for GitHub and `RENOVATE_GITLAB_TOKEN` for GitLab —
+just add them to the Secret and to the container env list manually.)
+
+### Endpoint reference
+
+| Platform | Endpoint                                             |
+| -------- | ---------------------------------------------------- |
+| bitbucket | `https://api.bitbucket.org/2.0`                     |
+| github    | `https://<github-enterprise-host>/api/v3`           |
+| gitlab    | `https://<gitlab-host>/api/v4`                      |
+
+The operator also exposes a convenience helper —
+`renovate_config.platform_endpoint_for(platform, github_url="", gitlab_url="")`
+— that returns the API endpoint for a given platform. This is mostly for
+validation/tooling; the Next.js app normally sends the resolved endpoint
+explicitly in the request body.
+
+### Example: GitHub Enterprise job
+
+```bash
+curl -X POST http://localhost:3030/jobs \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "jobId":"gh-portal-1",
+    "repository":"acme/web-portal",
+    "baseBranch":"main",
+    "dryRun":false,
+    "trigger":"manual",
+    "renovateConfig":{"enabled":true},
+    "onboarding":{},
+    "platform":"github",
+    "endpoint":"https://github.example.com/api/v3",
+    "tokenSecretRef":"renovate-secrets"
+  }'
+```
+
+### Example: GitLab self-hosted job
+
+```bash
+curl -X POST http://localhost:3030/jobs \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "jobId":"gl-payments-1",
+    "repository":"acme/payments-api",
+    "baseBranch":"main",
+    "dryRun":false,
+    "trigger":"manual",
+    "renovateConfig":{"enabled":true},
+    "onboarding":{},
+    "platform":"gitlab",
+    "endpoint":"https://gitlab.example.com/api/v4",
+    "tokenSecretRef":"renovate-secrets"
+  }'
+```
+
+### `/capabilities`
+
+The `/capabilities` endpoint now also returns a `supportedPlatforms` array
+(`["bitbucket", "github", "gitlab"]`) so the Next.js UI can render a
+platform picker without hardcoding the list.

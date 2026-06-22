@@ -16,6 +16,22 @@ import { createOperatorJob, type OperatorJobRequest } from '@/lib/operator'
 
 export const dynamic = 'force-dynamic'
 
+/**
+ * Resolve the Renovate API endpoint for a git platform.
+ * Bitbucket → public API; GitHub Enterprise → {url}/api/v3; GitLab self-hosted → {url}/api/v4.
+ */
+function endpointForPlatform(platform: string, s: { githubUrl: string; gitlabUrl: string }): string {
+  switch (platform) {
+    case 'github':
+      return s.githubUrl ? `${s.githubUrl.replace(/\/$/, '')}/api/v3` : ''
+    case 'gitlab':
+      return s.gitlabUrl ? `${s.gitlabUrl.replace(/\/$/, '')}/api/v4` : ''
+    case 'bitbucket':
+    default:
+      return 'https://api.bitbucket.org/2.0'
+  }
+}
+
 export async function GET(req: NextRequest) {
   const user = await getCurrentUser()
   if (!user) return jsonError('Not authenticated', 401)
@@ -75,6 +91,17 @@ export async function POST(req: NextRequest) {
         ? parseJsonField<Record<string, unknown>>(repo.onboardingList.renovateConfig, {})
         : { $schema: 'https://docs.renovatebot.com/renovate-schema.json', extends: ['config:recommended'] }
 
+  // Inject platform + endpoint based on the repository's provider so Renovate
+  // talks to the right git server (Bitbucket / GitHub Enterprise / GitLab self-hosted).
+  const platform = (repo.provider || 'bitbucket').toLowerCase()
+  const endpoint = endpointForPlatform(platform, settings)
+  if (platform !== 'bitbucket') {
+    config.platform = platform
+  }
+  if (endpoint) {
+    config.endpoint = endpoint
+  }
+
   // Persist a PENDING job row first
   const job = await db.job.create({
     data: {
@@ -100,6 +127,8 @@ export async function POST(req: NextRequest) {
       ? { prTitle: repo.onboardingList.prTitle, prBody: repo.onboardingList.prBody, commitMessage: repo.onboardingList.commitMessage }
       : {},
     renovateImage: settings.renovateImage,
+    platform,
+    endpoint: endpoint || undefined,
   }
 
   try {

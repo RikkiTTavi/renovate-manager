@@ -21,6 +21,10 @@ export interface OperatorJobRequest {
     commitMessage?: string | null
   }
   renovateImage?: string
+  /** git platform: bitbucket | github | gitlab (default bitbucket) */
+  platform?: string
+  /** platform API endpoint, e.g. https://github.example.com/api/v3 */
+  endpoint?: string
 }
 
 export interface OperatorJobStatus {

@@ -73,6 +73,44 @@ def _pr_number(job_id: str) -> int:
     return rng.randint(100, 9999)
 
 
+def _platform_pr_url(
+    platform: str | None,
+    repo: str,
+    pr_no: int,
+    endpoint: str | None,
+) -> str:
+    """Build a platform-appropriate PR URL for the simulated job.
+
+    Falls back to Bitbucket's URL shape (the historical default) when the
+    platform is unknown. For GitHub Enterprise / GitLab self-hosted we derive
+    the web host from the API endpoint so the link is at least topographically
+    correct (API base → web base).
+    """
+    plat = (platform or "bitbucket").strip().lower()
+    if plat == "github":
+        # https://github.example.com/api/v3 -> https://github.example.com
+        base = (endpoint or "").rstrip("/")
+        if base.endswith("/api/v3"):
+            base = base[: -len("/api/v3")]
+        elif base.endswith("/api"):
+            base = base[: -len("/api")]
+        elif not base:
+            base = "https://github.com"
+        return f"{base}/{repo}/pull/{pr_no}"
+    if plat == "gitlab":
+        # https://gitlab.example.com/api/v4 -> https://gitlab.example.com
+        base = (endpoint or "").rstrip("/")
+        if base.endswith("/api/v4"):
+            base = base[: -len("/api/v4")]
+        elif base.endswith("/api"):
+            base = base[: -len("/api")]
+        elif not base:
+            base = "https://gitlab.com"
+        return f"{base}/{repo}/-/merge_requests/{pr_no}"
+    # Bitbucket (cloud or server) — keep the legacy URL shape.
+    return f"https://bitbucket.org/{repo}/pull-requests/{pr_no}"
+
+
 # ---------------------------------------------------------------------------
 # Reference package pool for log realism
 # ---------------------------------------------------------------------------
@@ -168,6 +206,14 @@ async def run_simulated_job(record: "JobRecord") -> None:
         pass
 
     # ---- PENDING -> RUNNING ------------------------------------------------
+    # Multi-provider: emit a one-line platform/endpoint hint near the start
+    # so the simulated logs reflect which git platform renovate is talking to.
+    plat = getattr(record, "platform", None) or "bitbucket"
+    endpoint = getattr(record, "endpoint", None) or ""
+    if endpoint:
+        append(f"DEBUG: Using platform={plat} endpoint={endpoint}")
+    else:
+        append(f"DEBUG: Using platform={plat}")
     append(f" INFO: Repository started (repository={repo})")
     append(f'      "renovateVersion": "{RENOVATE_VERSION}"')
     append(f"DEBUG: Loading repository config (repository={repo})")
@@ -248,7 +294,7 @@ async def run_simulated_job(record: "JobRecord") -> None:
         record.pr_created = True
         record.packages_updated = _packages_updated(record.job_id)
         pr_no = _pr_number(record.job_id)
-        record.pr_url = f"https://bitbucket.org/{repo}/pull-requests/{pr_no}"
+        record.pr_url = _platform_pr_url(record.platform, repo, pr_no, record.endpoint)
         append(
             f" INFO: PR created (repository={repo}, prUrl={record.pr_url})"
         )

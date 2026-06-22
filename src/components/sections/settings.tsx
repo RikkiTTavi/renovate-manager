@@ -4,11 +4,13 @@ import { useEffect, useState } from 'react'
 import {
   Settings as SettingsIcon, RefreshCw, Loader2, Save, Sliders,
   Container, GitBranch, Users, Clock, ShieldAlert, ScrollText, Gauge, ExternalLink,
+  Fingerprint, Github, Gitlab, KeyRound, Building2,
 } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
 import { Switch } from '@/components/ui/switch'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Badge } from '@/components/ui/badge'
@@ -248,6 +250,158 @@ export function SettingsSection({ user }: { user: SessionUser }) {
                   <a href="/api/metrics" target="_blank" rel="noreferrer" className="text-primary hover:underline inline-flex items-center gap-0.5">
                     <code className="font-mono">:3000/api/metrics</code> <ExternalLink className="h-3 w-3" />
                   </a>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* SAML / SSO */}
+          <Card>
+            <CardHeader className="pb-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <CardTitle className="text-base flex items-center gap-2"><Fingerprint className="h-4 w-4 text-primary" />SSO / SAML</CardTitle>
+                  <CardDescription>Active Directory federation &amp; role mapping</CardDescription>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge variant={form.samlEnabled ? 'default' : 'secondary'} className="text-[10px]">{form.samlEnabled ? 'ENABLED' : 'DISABLED'}</Badge>
+                  <Switch checked={form.samlEnabled} onCheckedChange={(v) => set('samlEnabled', v)} disabled={!isAdmin} aria-label="Enable SAML" />
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-1.5">
+                <Label>SP entity ID (issuer)</Label>
+                <Input value={form.samlIssuer} onChange={(e) => set('samlIssuer', e.target.value)} disabled={!isAdmin} placeholder="https://renovate-operator.example.com/saml" />
+              </div>
+              <div className="space-y-1.5">
+                <Label>IdP SSO URL (entry point)</Label>
+                <Input value={form.samlEntryPoint} onChange={(e) => set('samlEntryPoint', e.target.value)} disabled={!isAdmin} placeholder="https://ad.example.com/adfs/ls/" />
+              </div>
+              <div className="space-y-1.5">
+                <Label>IdP X.509 certificate (PEM)</Label>
+                <Textarea value={form.samlCert} onChange={(e) => set('samlCert', e.target.value)} disabled={!isAdmin} rows={5} className="font-mono text-[11px]" placeholder={"-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"} />
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <Label>IdP entity ID (optional)</Label>
+                  <Input value={form.samlIdpEntityId} onChange={(e) => set('samlIdpEntityId', e.target.value)} disabled={!isAdmin} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Groups attribute name</Label>
+                  <Input value={form.samlGroupsAttribute} onChange={(e) => set('samlGroupsAttribute', e.target.value)} disabled={!isAdmin} placeholder="groups" />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <Label>AD groups → Admin (comma-separated)</Label>
+                  <Input value={form.samlAdminGroups} onChange={(e) => set('samlAdminGroups', e.target.value)} disabled={!isAdmin} placeholder="renovate-admins, platform-eng" />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>AD groups → Operations (comma-separated)</Label>
+                  <Input value={form.samlOperationsGroups} onChange={(e) => set('samlOperationsGroups', e.target.value)} disabled={!isAdmin} placeholder="renovate-ops" />
+                </div>
+              </div>
+              <div className="flex items-center justify-between rounded-lg border p-3">
+                <div>
+                  <div className="text-sm font-medium">Require signed assertions</div>
+                  <div className="text-xs text-muted-foreground">Recommended in production. Disable only for testing with unsigned IdPs.</div>
+                </div>
+                <Switch checked={form.samlWantAssertionsSigned} onCheckedChange={(v) => set('samlWantAssertionsSigned', v)} disabled={!isAdmin} />
+              </div>
+              <div className="rounded-md bg-muted/40 p-3 text-xs text-muted-foreground flex items-center gap-2">
+                <Building2 className="h-4 w-4 shrink-0" />
+                <span>
+                  SP metadata URL for your IdP/AD admin:{' '}
+                  <a href="/api/auth/saml/metadata" target="_blank" rel="noreferrer" className="text-primary hover:underline font-mono">/api/auth/saml/metadata</a>
+                </span>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* GitHub Enterprise */}
+          <Card>
+            <CardHeader className="pb-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <CardTitle className="text-base flex items-center gap-2"><Github className="h-4 w-4 text-primary" />GitHub Enterprise</CardTitle>
+                  <CardDescription>On-prem GitHub OAuth + team → role mapping</CardDescription>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge variant={form.githubEnabled ? 'default' : 'secondary'} className="text-[10px]">{form.githubEnabled ? 'ENABLED' : 'DISABLED'}</Badge>
+                  <Switch checked={form.githubEnabled} onCheckedChange={(v) => set('githubEnabled', v)} disabled={!isAdmin} aria-label="Enable GitHub" />
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-1.5">
+                <Label>GitHub Enterprise URL</Label>
+                <Input value={form.githubUrl} onChange={(e) => set('githubUrl', e.target.value)} disabled={!isAdmin} placeholder="https://github.example.com" />
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <Label>OAuth client ID</Label>
+                  <Input value={form.githubClientId} onChange={(e) => set('githubClientId', e.target.value)} disabled={!isAdmin} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>OAuth client secret</Label>
+                  <Input type="password" value={form.githubClientSecret} onChange={(e) => set('githubClientSecret', e.target.value)} disabled={!isAdmin} placeholder="••••••••" />
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Organization (for team lookup)</Label>
+                <Input value={form.githubOrg} onChange={(e) => set('githubOrg', e.target.value)} disabled={!isAdmin} placeholder="acme-corp" />
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <Label>Team slugs → Admin</Label>
+                  <Input value={form.githubAdminGroups} onChange={(e) => set('githubAdminGroups', e.target.value)} disabled={!isAdmin} placeholder="renovate-admins" />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Team slugs → Operations</Label>
+                  <Input value={form.githubOperationsGroups} onChange={(e) => set('githubOperationsGroups', e.target.value)} disabled={!isAdmin} placeholder="renovate-ops" />
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* GitLab self-hosted */}
+          <Card>
+            <CardHeader className="pb-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <CardTitle className="text-base flex items-center gap-2"><Gitlab className="h-4 w-4 text-primary" />GitLab (self-hosted)</CardTitle>
+                  <CardDescription>On-prem GitLab OAuth + group → role mapping</CardDescription>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge variant={form.gitlabEnabled ? 'default' : 'secondary'} className="text-[10px]">{form.gitlabEnabled ? 'ENABLED' : 'DISABLED'}</Badge>
+                  <Switch checked={form.gitlabEnabled} onCheckedChange={(v) => set('gitlabEnabled', v)} disabled={!isAdmin} aria-label="Enable GitLab" />
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-1.5">
+                <Label>GitLab URL</Label>
+                <Input value={form.gitlabUrl} onChange={(e) => set('gitlabUrl', e.target.value)} disabled={!isAdmin} placeholder="https://gitlab.example.com" />
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <Label>OAuth application ID</Label>
+                  <Input value={form.gitlabClientId} onChange={(e) => set('gitlabClientId', e.target.value)} disabled={!isAdmin} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>OAuth secret</Label>
+                  <Input type="password" value={form.gitlabClientSecret} onChange={(e) => set('gitlabClientSecret', e.target.value)} disabled={!isAdmin} placeholder="••••••••" />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <Label>Group paths → Admin</Label>
+                  <Input value={form.gitlabAdminGroups} onChange={(e) => set('gitlabAdminGroups', e.target.value)} disabled={!isAdmin} placeholder="renovate-admins" />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Group paths → Operations</Label>
+                  <Input value={form.gitlabOperationsGroups} onChange={(e) => set('gitlabOperationsGroups', e.target.value)} disabled={!isAdmin} placeholder="renovate-ops" />
                 </div>
               </div>
             </CardContent>

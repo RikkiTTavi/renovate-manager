@@ -68,6 +68,15 @@ class CreateJobRequest(BaseModel):
     onboarding: OnboardingSpec = Field(default_factory=OnboardingSpec)
     renovate_image: Optional[str] = Field(default=None, alias="renovateImage")
     token_secret_ref: Optional[str] = Field(default=None, alias="tokenSecretRef")
+    # Multi-provider support: which git platform to run renovate against and
+    # the API endpoint renovate should use. Both are optional with sensible
+    # defaults so existing Bitbucket-only callers keep working unchanged.
+    #   platform: one of "bitbucket" | "github" | "gitlab"
+    #   endpoint: e.g. "https://api.bitbucket.org/2.0",
+    #             "https://github.example.com/api/v3" (GitHub Enterprise),
+    #             "https://gitlab.example.com/api/v4" (GitLab self-hosted)
+    platform: str = Field(default="bitbucket", alias="platform")
+    endpoint: Optional[str] = Field(default=None, alias="endpoint")
 
 
 class CreateJobResponse(BaseModel):
@@ -167,6 +176,11 @@ class CapabilitiesResponse(BaseModel):
     namespace: str
     metrics_enabled: bool = Field(default=True, alias="metricsEnabled")
     logs_pvc_mounted: bool = Field(default=False, alias="logsPvcMounted")
+    # Git platforms the operator can target (multi-provider support).
+    supported_platforms: list[str] = Field(
+        default_factory=lambda: ["bitbucket", "github", "gitlab"],
+        alias="supportedPlatforms",
+    )
 
 
 class ServiceInfo(BaseModel):

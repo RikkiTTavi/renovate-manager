@@ -37,6 +37,15 @@ export async function PATCH(req: NextRequest) {
     'targetNamespace', 'serviceAccount', 'gitPlatform',
     'logsPvc', 'logsPvcMountPath', 'logRetentionDays',
     'prometheusUrl', 'grafanaUrl',
+    // SAML / SSO
+    'samlEnabled', 'samlIssuer', 'samlEntryPoint', 'samlCert', 'samlIdpEntityId',
+    'samlGroupsAttribute', 'samlAdminGroups', 'samlOperationsGroups', 'samlWantAssertionsSigned',
+    // GitHub Enterprise
+    'githubEnabled', 'githubUrl', 'githubClientId', 'githubClientSecret',
+    'githubOrg', 'githubAdminGroups', 'githubOperationsGroups',
+    // GitLab self-hosted
+    'gitlabEnabled', 'gitlabUrl', 'gitlabClientId', 'gitlabClientSecret',
+    'gitlabAdminGroups', 'gitlabOperationsGroups',
   ]) {
     if (body[k] !== undefined) data[k] = body[k]
   }

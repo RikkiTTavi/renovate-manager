@@ -72,11 +72,12 @@ export async function POST(req: NextRequest) {
   }
 
   const [workspace, repoName] = fullName.split('/')
+  const provider = ['bitbucket', 'github', 'gitlab'].includes(body.provider) ? body.provider : 'bitbucket'
   const repo = await db.repository.create({
     data: {
       fullName,
       project: body.project || workspace,
-      provider: body.provider || 'bitbucket',
+      provider,
       baseBranch: body.baseBranch || 'main',
       active: body.active !== false,
       onboardingListId,
@@ -85,6 +86,6 @@ export async function POST(req: NextRequest) {
     },
     include: { onboardingList: true },
   })
-  await audit(user, 'repo.add', 'repository', repo.id, repo.fullName, { onboardingListId })
+  await audit(user, 'repo.add', 'repository', repo.id, repo.fullName, { onboardingListId, provider })
   return json({ repository: repo }, 201)
 }

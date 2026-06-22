@@ -226,6 +226,8 @@ def create_job(req: CreateJobRequest) -> CreateJobResponse:
             onboarding=req.onboarding.model_dump(by_alias=True, exclude_none=True),
             renovate_image=req.renovate_image,
             token_secret_ref=req.token_secret_ref,
+            platform=req.platform,
+            endpoint=req.endpoint,
         )
         return CreateJobResponse(
             jobId=record.job_id,
@@ -244,6 +246,8 @@ def create_job(req: CreateJobRequest) -> CreateJobResponse:
             "renovate_config": req.renovate_config,
             "renovate_image": req.renovate_image,
             "token_secret_ref": req.token_secret_ref,
+            "platform": req.platform,
+            "endpoint": req.endpoint,
         }
         job_name = k8s.create_job(spec)
         # Mirror into the in-memory store so GET /jobs/{id} can find it; we'll
@@ -260,6 +264,8 @@ def create_job(req: CreateJobRequest) -> CreateJobResponse:
             onboarding=req.onboarding.model_dump(by_alias=True, exclude_none=True),
             renovate_image=req.renovate_image or k8s.RENOVATE_IMAGE,
             token_secret_ref=req.token_secret_ref,
+            platform=req.platform,
+            endpoint=req.endpoint,
             k8s_job_name=job_name,
             status="RUNNING",
         )

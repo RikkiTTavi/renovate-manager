@@ -215,6 +215,44 @@ model Settings {
   prometheusUrl       String   @default("")
   // Grafana URL (for the UI's "Open in Grafana" link).
   grafanaUrl          String   @default("")
+  // ---- SSO / SAML (enable/disable; map AD groups to roles) ----
+  samlEnabled         Boolean  @default(false)
+  // SP entity ID (our identifier). e.g. https://renovate-operator.example.com/saml
+  samlIssuer          String   @default("")
+  // IdP Single Sign-On URL (where we redirect to start SAML AuthNRequest)
+  samlEntryPoint      String   @default("")
+  // IdP X.509 public certificate (PEM, possibly multi-line) used to verify assertions
+  samlCert            String   @default("")
+  // IdP entity ID (optional; some IdPs require it)
+  samlIdpEntityId     String   @default("")
+  // SAML attribute name carrying the user's AD groups (e.g. "groups" / "memberOf" / "http://schemas.../claims/group")
+  samlGroupsAttribute String   @default("groups")
+  // Comma-separated AD group names that grant the ADMIN role
+  samlAdminGroups     String   @default("renovate-admins")
+  // Comma-separated AD group names that grant the OPERATIONS role
+  samlOperationsGroups String  @default("renovate-ops")
+  // Whether to require signed assertions (recommended true in prod)
+  samlWantAssertionsSigned Boolean @default(true)
+  // ---- GitHub Enterprise (on-prem) ----
+  githubEnabled       Boolean  @default(false)
+  // Base URL of the GitHub Enterprise instance, e.g. https://github.example.com
+  githubUrl           String   @default("")
+  githubClientId      String   @default("")
+  githubClientSecret  String   @default("")
+  // GitHub org name used to resolve team memberships for role mapping
+  githubOrg           String   @default("")
+  // Comma-separated team slugs that grant the ADMIN role
+  githubAdminGroups   String   @default("renovate-admins")
+  githubOperationsGroups String @default("renovate-ops")
+  // ---- GitLab self-hosted (on-prem) ----
+  gitlabEnabled       Boolean  @default(false)
+  // Base URL of the GitLab instance, e.g. https://gitlab.example.com
+  gitlabUrl           String   @default("")
+  gitlabClientId      String   @default("")
+  gitlabClientSecret  String   @default("")
+  // Comma-separated GitLab group names that grant the ADMIN role
+  gitlabAdminGroups   String   @default("renovate-admins")
+  gitlabOperationsGroups String @default("renovate-ops")
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 }

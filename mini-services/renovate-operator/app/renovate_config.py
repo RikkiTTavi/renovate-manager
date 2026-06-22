@@ -153,6 +153,50 @@ def build_renovate_config(
     return base
 
 
+# ---------------------------------------------------------------------------
+# Platform / endpoint helpers
+# ---------------------------------------------------------------------------
+
+
+def platform_endpoint_for(
+    platform: str,
+    github_url: str = "",
+    gitlab_url: str = "",
+) -> str:
+    """Return the Renovate API endpoint URL for a given git platform.
+
+    Used as a convenience / validation helper — the Next.js app normally sends
+    the resolved endpoint in each ``POST /jobs`` request, but having this here
+    makes the operator self-sufficient and lets callers compute the expected
+    endpoint from just a platform + base URL.
+
+    Args:
+        platform: One of ``bitbucket`` | ``github`` | ``gitlab``
+            (case-insensitive). Unknown values return ``""``.
+        github_url: Base URL of the GitHub Enterprise instance
+            (e.g. ``https://github.example.com``). The ``/api/v3`` suffix is
+            appended. Ignored for non-github platforms.
+        gitlab_url: Base URL of the GitLab self-hosted instance
+            (e.g. ``https://gitlab.example.com``). The ``/api/v4`` suffix is
+            appended. Ignored for non-gitlab platforms.
+
+    Returns:
+        The Renovate API endpoint URL, or ``""`` for an unknown platform.
+    """
+    p = (platform or "").strip().lower()
+    if p == "bitbucket":
+        return "https://api.bitbucket.org/2.0"
+    if p == "github":
+        if not github_url:
+            return ""
+        return f"{github_url.rstrip('/')}/api/v3"
+    if p == "gitlab":
+        if not gitlab_url:
+            return ""
+        return f"{gitlab_url.rstrip('/')}/api/v4"
+    return ""
+
+
 def validate_renovate_config(config: Any) -> tuple[bool, list[str], list[str]]:
     """Pragmatic structural validation of a Renovate config.
 

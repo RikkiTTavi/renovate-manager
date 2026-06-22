@@ -146,6 +146,10 @@ class JobRecord:
     onboarding: dict[str, Any] = field(default_factory=dict)
     renovate_image: str = RENOVATE_IMAGE
     token_secret_ref: Optional[str] = None
+    # Multi-provider: which git platform renovate talks to + its API endpoint.
+    # Defaults keep legacy Bitbucket-only behaviour intact.
+    platform: str = "bitbucket"
+    endpoint: Optional[str] = None
 
     k8s_job_name: str = ""
     pod_name: str = ""
@@ -242,21 +246,34 @@ def create_simulated_job(
     onboarding: Optional[dict[str, Any]] = None,
     renovate_image: Optional[str] = None,
     token_secret_ref: Optional[str] = None,
+    platform: str = "bitbucket",
+    endpoint: Optional[str] = None,
 ) -> JobRecord:
     """Create an in-memory job record and start its background simulator task."""
     from app import simulator  # local import to avoid cycle
 
     k8s_job_name = make_k8s_job_name(repository)
+    # Defensive: make sure platform/endpoint are also reflected in the
+    # renovate_config dict that gets mounted as config.json — even if the
+    # caller (Next.js app) forgot to add them. If the config already has
+    # explicit platform/endpoint keys, leave them alone (caller knows best).
+    cfg = dict(renovate_config or {"enabled": True})
+    cfg.setdefault("platform", platform)
+    if endpoint and "endpoint" not in cfg:
+        cfg["endpoint"] = endpoint
+
     record = JobRecord(
         job_id=job_id,
         repository=repository,
         base_branch=base_branch,
         dry_run=dry_run,
         trigger=trigger,
-        renovate_config=renovate_config or {"enabled": True},
+        renovate_config=cfg,
         onboarding=onboarding or {},
         renovate_image=renovate_image or RENOVATE_IMAGE,
         token_secret_ref=token_secret_ref,
+        platform=platform or "bitbucket",
+        endpoint=endpoint,
         k8s_job_name=k8s_job_name,
         pod_name=make_pod_name(k8s_job_name),
         # Spec wants the POST /jobs response to report RUNNING immediately;
@@ -359,27 +376,55 @@ def build_job_manifest(
     renovate_config: dict[str, Any],
     renovate_image: Optional[str] = None,
     token_secret_ref: Optional[str] = None,
+    platform: str = "bitbucket",
+    endpoint: Optional[str] = None,
 ) -> dict[str, Any]:
     """Build a Kubernetes V1Job manifest as a plain dict.
 
     The dict is shaped to match the ``kubernetes`` client's ``V1Job`` schema
     so it can be passed to ``BatchV1Api().create_namespaced_job`` after
     deserialization, but it's also useful as documentation/inspection.
+
+    The renovate container env vars ``RENOVATE_PLATFORM`` and (when provided)
+    ``RENOVATE_ENDPOINT`` are driven by the request — not the global defaults
+    — so a single operator can target Bitbucket, GitHub Enterprise and
+    GitLab self-hosted repos concurrently.
+
+    Token handling: the same ``tokenSecretRef`` Secret is mounted for every
+    platform. Its ``token`` key (read into ``RENOVATE_TOKEN``) holds the
+    platform-appropriate credential — a Bitbucket app password, a GitHub PAT
+    (with ``repo`` scope), or a GitLab PAT (with ``api`` scope). Renovate
+    reads ``RENOVATE_TOKEN`` for all platforms, so no per-platform env var is
+    needed. (For GitHub the renovate image would also accept
+    ``RENOVATE_GITHUB_TOKEN`` and for GitLab ``RENOVATE_GITLAB_TOKEN`` —
+    leaving those unset is fine as long as ``RENOVATE_TOKEN`` is populated.)
     """
     image = renovate_image or RENOVATE_IMAGE
     repo_label = sanitize_name(repository.replace("/", "-"))[:63] or "repo"
 
-    config_json = json.dumps(renovate_config or {"enabled": True})
+    # Defensive: ensure platform/endpoint are present in the mounted
+    # config.json so renovate picks them up even if env vars are ignored.
+    cfg = dict(renovate_config or {"enabled": True})
+    plat = (platform or "bitbucket").strip().lower() or "bitbucket"
+    cfg.setdefault("platform", plat)
+    if endpoint and "endpoint" not in cfg:
+        cfg["endpoint"] = endpoint
+
+    config_json = json.dumps(cfg)
     config_b64 = base64.b64encode(config_json.encode("utf-8")).decode("ascii")
 
+    # RENOVATE_PLATFORM is always set (dynamic, from the request).
+    # RENOVATE_ENDPOINT is only set when the caller provided one so we don't
+    # override renovate's per-platform default with a stale global value.
     env: list[dict[str, Any]] = [
-        {"name": "RENOVATE_PLATFORM", "value": RENOVATE_PLATFORM},
-        {"name": "RENOVATE_ENDPOINT", "value": RENOVATE_ENDPOINT},
+        {"name": "RENOVATE_PLATFORM", "value": plat},
         {"name": "RENOVATE_REPOSITORIES", "value": repository},
         {"name": "RENOVATE_BASE_BRANCHES", "value": base_branch},
         {"name": "RENOVATE_CONFIG_FILE", "value": "/opt/renovate/config.json"},
         {"name": "LOG_FORMAT", "value": "text"},
     ]
+    if endpoint:
+        env.append({"name": "RENOVATE_ENDPOINT", "value": endpoint})
     if dry_run:
         env.append({"name": "RENOVATE_DRY_RUN", "value": "true"})
 
@@ -480,6 +525,8 @@ def create_job(spec: dict[str, Any]) -> str:
         renovate_config=spec.get("renovate_config", {"enabled": True}),
         renovate_image=spec.get("renovate_image"),
         token_secret_ref=spec.get("token_secret_ref"),
+        platform=spec.get("platform", "bitbucket"),
+        endpoint=spec.get("endpoint"),
     )
     v1job = client.ApiClient().sanitize_for_serialization(manifest)
     # Re-hydrate into V1Job to keep the call strongly typed.

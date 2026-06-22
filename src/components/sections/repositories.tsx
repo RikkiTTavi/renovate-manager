@@ -217,7 +217,10 @@ export function RepositoriesSection({ user }: { user: SessionUser }) {
                           <div className="flex items-center gap-2">
                             <FolderGit2 className="h-4 w-4 text-muted-foreground shrink-0" />
                             <div className="min-w-0">
-                              <div className="font-medium text-sm truncate">{r.fullName}</div>
+                              <div className="font-medium text-sm truncate flex items-center gap-1.5">
+                                {r.fullName}
+                                <Badge variant="outline" className="text-[9px] uppercase font-mono px-1 py-0 h-4">{r.provider}</Badge>
+                              </div>
                               <div className="text-xs text-muted-foreground">
                                 {r.baseBranch} · {r.onboarded ? 'onboarded' : 'not onboarded'}
                                 {r.lastPrUrl && (
@@ -361,6 +364,7 @@ function AddRepositoryDialog({
   const [fullName, setFullName] = useState('')
   const [baseBranch, setBaseBranch] = useState('main')
   const [onboardingListId, setOnboardingListId] = useState<string>('')
+  const [provider, setProvider] = useState<string>('bitbucket')
   const [busy, setBusy] = useState(false)
 
   const defaultList = lists.find((l) => l.isDefault)
@@ -379,6 +383,7 @@ function AddRepositoryDialog({
     try {
       await api.addRepository({
         fullName: fullName.trim(),
+        provider,
         baseBranch: baseBranch.trim() || 'main',
         onboardingListId: onboardingListId || null,
       })
@@ -398,7 +403,7 @@ function AddRepositoryDialog({
       <DialogHeader>
         <DialogTitle>Add repository to autodiscover filter</DialogTitle>
         <DialogDescription>
-          Enter a Bitbucket repository as <code className="text-xs">workspace/repo-name</code>. Only listed repos receive Renovate PRs.
+          Enter a repository as <code className="text-xs">workspace/repo-name</code> (or <code className="text-xs">org/repo</code> / <code className="text-xs">group/project</code>). Only listed repos receive Renovate PRs.
         </DialogDescription>
       </DialogHeader>
       <form onSubmit={submit} className="space-y-4">
@@ -406,7 +411,18 @@ function AddRepositoryDialog({
           <Label htmlFor="fn">Repository full name</Label>
           <Input id="fn" value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="acme-corp/web-portal" autoFocus />
         </div>
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-3 gap-4">
+          <div className="space-y-1.5">
+            <Label>Git provider</Label>
+            <Select value={provider} onValueChange={setProvider}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="bitbucket">Bitbucket</SelectItem>
+                <SelectItem value="github">GitHub Enterprise</SelectItem>
+                <SelectItem value="gitlab">GitLab</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
           <div className="space-y-1.5">
             <Label htmlFor="bb">Base branch</Label>
             <Input id="bb" value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)} placeholder="main" />
