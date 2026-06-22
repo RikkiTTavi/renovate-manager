@@ -50,6 +50,32 @@ async function opFetch(path: string, init?: RequestInit): Promise<Response> {
   }
 }
 
+/** Thrown when the operator returns 404 for a job it no longer tracks
+ * (e.g. after an operator restart). Callers should reconcile the DB job. */
+export class OperatorJobNotFoundError extends Error {
+  jobId: string
+  constructor(jobId: string) {
+    super(`Operator has no record of job ${jobId} (it may have restarted)`)
+    this.name = 'OperatorJobNotFoundError'
+    this.jobId = jobId
+  }
+}
+
+/** Read the JSON body and convert 404 responses into OperatorJobNotFoundError. */
+async function opJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await opFetch(path, init)
+  if (res.status === 404) {
+    // Try to extract the jobId from the path /jobs/<id>/...
+    const m = path.match(/^\/jobs\/([^/]+)/)
+    throw new OperatorJobNotFoundError(decodeURIComponent(m?.[1] || ''))
+  }
+  if (!res.ok) {
+    const txt = await res.text().catch(() => res.statusText)
+    throw new Error(`Operator ${path} failed: ${res.status} ${txt}`)
+  }
+  return res.json() as Promise<T>
+}
+
 export async function createOperatorJob(req: OperatorJobRequest): Promise<OperatorJobStatus> {
   const res = await opFetch('/jobs', {
     method: 'POST',
@@ -63,9 +89,7 @@ export async function createOperatorJob(req: OperatorJobRequest): Promise<Operat
 }
 
 export async function getOperatorJob(jobId: string): Promise<OperatorJobStatus> {
-  const res = await opFetch(`/jobs/${encodeURIComponent(jobId)}`)
-  if (!res.ok) throw new Error(`Operator get job failed: ${res.status}`)
-  return res.json()
+  return opJson<OperatorJobStatus>(`/jobs/${encodeURIComponent(jobId)}`)
 }
 
 export async function cancelOperatorJob(jobId: string): Promise<void> {
@@ -126,9 +150,7 @@ export interface OperatorStructuredLogs {
 }
 
 export async function getOperatorStructuredLogs(jobId: string): Promise<OperatorStructuredLogs> {
-  const res = await opFetch(`/jobs/${encodeURIComponent(jobId)}/logs/structured`)
-  if (!res.ok) throw new Error(`Operator structured logs failed: ${res.status}`)
-  return res.json()
+  return opJson<OperatorStructuredLogs>(`/jobs/${encodeURIComponent(jobId)}/logs/structured`)
 }
 
 /** Fetch the operator's Prometheus exposition as raw text. */

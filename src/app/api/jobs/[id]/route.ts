@@ -1,12 +1,15 @@
 /**
- * Single job.
  * GET /api/jobs/[id]   view + sync status from operator (any authenticated user)
+ *
+ * If the operator returns 404 for an in-flight job (it restarted and lost the
+ * in-memory job), reconcile the DB job to FAILED instead of leaving it stuck
+ * in RUNNING forever.
  */
 import { NextRequest } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { json, jsonError, parseJsonField } from '@/lib/api'
-import { getOperatorJob } from '@/lib/operator'
+import { getOperatorJob, OperatorJobNotFoundError } from '@/lib/operator'
 
 export const dynamic = 'force-dynamic'
 
@@ -43,7 +46,7 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
         await db.job.update({ where: { id: job.id }, data: patch })
       }
       // Update repo denormalized summary when finished
-      if ((op.status === 'SUCCESS' || op.status === 'FAILED') && !job.repository == false) {
+      if ((op.status === 'SUCCESS' || op.status === 'FAILED') && job.repository) {
         await db.repository.update({
           where: { id: job.repositoryId },
           data: {
@@ -61,8 +64,31 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
           configSnapshot: parseJsonField(job.configSnapshot, null),
         },
       })
-    } catch {
-      // operator unreachable; return stored state
+    } catch (e) {
+      if (e instanceof OperatorJobNotFoundError) {
+        // Operator lost track of this job (likely restarted). Mark it FAILED
+        // so the UI stops polling and the dashboard reflects reality.
+        const patch = {
+          status: 'FAILED' as const,
+          errorMessage: 'Operator lost track of this job (it may have restarted). The run did not complete cleanly.',
+          completedAt: new Date(),
+        }
+        await db.job.update({ where: { id: job.id }, data: patch })
+        if (job.repository) {
+          await db.repository.update({
+            where: { id: job.repositoryId },
+            data: { lastJobAt: new Date(), lastJobStatus: 'FAILED' },
+          })
+        }
+        return json({
+          job: {
+            ...job,
+            ...patch,
+            configSnapshot: parseJsonField(job.configSnapshot, null),
+          },
+        })
+      }
+      // other errors (operator unreachable): return stored state
     }
   }
 

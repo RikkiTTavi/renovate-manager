@@ -12,7 +12,7 @@ import { NextRequest } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { json, jsonError } from '@/lib/api'
-import { getOperatorJob, getOperatorStructuredLogs } from '@/lib/operator'
+import { getOperatorJob, getOperatorStructuredLogs, OperatorJobNotFoundError } from '@/lib/operator'
 
 export const dynamic = 'force-dynamic'
 
@@ -32,11 +32,14 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
   // Sync from operator for live jobs (or recent finished jobs we never synced)
   if (isLive || (job.logs === '' && (job.status === 'SUCCESS' || job.status === 'FAILED'))) {
     try {
-      // Pull structured lines + raw status
-      const [opStatus, opLogs] = await Promise.all([
-        getOperatorJob(job.id).catch(() => null),
-        getOperatorStructuredLogs(job.id).catch(() => null),
-      ])
+      // Pull structured lines + raw status. Don't use Promise.all here so the
+      // OperatorJobNotFoundError from either call is propagated (handled below).
+      const opStatus = await getOperatorJob(job.id)
+      const opLogs = await getOperatorStructuredLogs(job.id).catch((e) => {
+        // If status was found but logs weren't, treat logs as null (non-fatal)
+        if (e instanceof OperatorJobNotFoundError) throw e
+        return null
+      })
 
       if (opStatus) {
         const patch: Record<string, unknown> = {}
@@ -90,8 +93,26 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
           await db.job.update({ where: { id: job.id }, data: { logSource: opLogs.source } }).catch(() => {})
         }
       }
-    } catch {
-      // operator unreachable; fall through to DB
+    } catch (e) {
+      if (e instanceof OperatorJobNotFoundError) {
+        // Operator lost track of this job (likely restarted). Mark it FAILED
+        // so the UI stops live-polling and the dashboard reflects reality.
+        await db.job.update({
+          where: { id: job.id },
+          data: {
+            status: 'FAILED',
+            errorMessage: 'Operator lost track of this job (it may have restarted). The run did not complete cleanly.',
+            completedAt: new Date(),
+          },
+        })
+        if (job.repositoryId) {
+          await db.repository.update({
+            where: { id: job.repositoryId },
+            data: { lastJobAt: new Date(), lastJobStatus: 'FAILED' },
+          }).catch(() => {})
+        }
+      }
+      // other errors (operator unreachable): fall through to DB
     }
   }
 

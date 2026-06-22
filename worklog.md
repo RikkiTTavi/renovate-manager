@@ -225,3 +225,23 @@ Work Log:
 Stage Summary:
 - Log handling: Renovate logs are now persisted as structured, searchable lines (JobLog table) sourced from the operator's pod stream OR the renovate-logs PVC (real OpenShift mode). Retention (default 30d) auto-prunes on read + manual admin cleanup. Logs explorer at /api/logs with level/text/repo/time filters + .log export.
 - Observability: both services expose Prometheus /metrics (operator: jobs_total, jobs_active, job_duration_seconds histogram, logs_lines_total by level, prs_created_total, packages_updated_total; web: repositories_total, onboarding_lists_total, users_total by role, jobs_total by status, job_log_lines_total by level, audit_events_total). ServiceMonitor for Prometheus Operator + standalone-Prometheus fallback documented. UI Observability dashboard with live charts + raw exposition viewer + example PromQL.
+
+---
+Task ID: bugfix-lost-job
+Agent: main
+Task: Fix error — jobs stuck in RUNNING forever after operator restart
+
+Root cause:
+- When the Python operator restarts, its in-memory job store is wiped. Old in-flight jobs (PENDING/RUNNING in the DB) are unknown to the operator, which returns HTTP 404 "job not found" for them.
+- The Next.js routes (/api/jobs/[id] and /api/jobs/[id]/logs) caught ALL operator errors with `.catch(() => null)` / bare `catch {}`, so the 404 was swallowed and the DB job stayed in RUNNING forever.
+- Symptoms: Jobs detail page polled endlessly for a dead job; "live" indicator pulsed forever; Observability dashboard counted a phantom running job; "RUNNING 18h ago" was misleading.
+
+Fix:
+- src/lib/operator.ts: added OperatorJobNotFoundError + opJson() helper that converts operator HTTP 404s into the typed error (distinguished from network/unreachable errors). getOperatorJob + getOperatorStructuredLogs now use opJson.
+- src/app/api/jobs/[id]/route.ts: catch OperatorJobNotFoundError specifically and reconcile the DB job → status FAILED, errorMessage "Operator lost track of this job (it may have restarted)...", completedAt now. Updates repository.lastJobStatus too.
+- src/app/api/jobs/[id]/logs/route.ts: same reconciliation on the logs-sync path (this is the endpoint the Jobs detail polls every 2s, so the stuck job gets reconciled on first poll after operator restart).
+- Client-side Jobs detail already stopped polling when status left PENDING/RUNNING — no client change needed; the server now drives that transition correctly.
+
+Verification:
+- Before: 1 job stuck "RUNNING 18h ago"; Observability "RUNNING JOBS 1".
+- After: opening the stuck job's detail reconciled it → status FAILED, errorMessage set, completedAt set. Observability now "RUNNING JOBS 0"; Jobs-by-status pie shows only FAILED+SUCCESS. Fresh job trigger still completes SUCCESS end-to-end. No page/console errors. Lint clean.
