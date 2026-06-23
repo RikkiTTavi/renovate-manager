@@ -336,6 +336,11 @@ export const api = {
       `/api/jobs/${id}/logs?structured=1`,
     ),
   cancelJob: (id: string) => req<{ ok: boolean }>(`/api/jobs/${id}/cancel`, { method: 'POST' }),
+  explainJob: (id: string, question?: string) =>
+    req<{ explanation: string; model: string }>(`/api/jobs/${id}/explain`, {
+      method: 'POST',
+      body: JSON.stringify(question ? { question } : {}),
+    }),
   users: () => req<{ users: Array<SessionUser & { active: boolean; lastLoginAt: string | null; createdAt: string }> }>('/api/admin/users'),
   updateUser: (id: string, body: { role?: Role; active?: boolean }) =>
     req<{ user: SessionUser & { active: boolean } }>(`/api/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),

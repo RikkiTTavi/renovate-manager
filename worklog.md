@@ -330,3 +330,19 @@ Stage Summary:
 - auth.config.yaml (project root, overridable via AUTH_CONFIG_PATH env var) controls: which providers are visible on the login page (visibleProviders list), their display order (providerOrder list), and whether unauthenticated visitors are auto-signed-in as read-only (autoLoginReader). Hot-reloads on file mtime change — no restart needed. In OpenShift, mount from a ConfigMap.
 - Auto-reader mode: when enabled, visitors to / get a transparent READONLY session (provider="auto-reader") without seeing the login page. A "Sign in" button in the app shell top bar lets them elevate by clearing the session and showing the real login page at /?login=1.
 - Admin Settings page has a read-only "Auth configuration (YAML)" card showing the current YAML values (auto-reader status, visible providers, order, file path).
+
+---
+Task ID: ai-explain-logs
+Agent: main
+Task: Add "Explain" button that uses a local AI to explain job logs
+
+Work Log:
+- Created /api/jobs/[id]/explain POST route (backend): fetches the job's raw logs (syncing from operator for live jobs), caps at 12k chars, sends to z-ai-web-dev-sdk (local AI) with a system prompt that instructs the model to act as a senior DevOps engineer specializing in Renovate CE, producing a concise Markdown explanation with Summary / What happened / Outcome / Recommendations sections. Supports an optional `question` body field for follow-up questions.
+- Added explainJob(id, question?) method to src/lib/client.ts.
+- Updated src/components/sections/jobs.tsx JobDetail: added "Explain" button (Sparkles icon) in the logs header. Clicking it calls the explain API and shows a Markdown-rendered AI explanation panel below the log terminal (bordered with primary tint). Includes a follow-up question input + send button so the user can ask specific questions about the logs. Dismissable with X button.
+- Updated src/components/sections/logs.tsx JobLogDialog: added "Explain" button in the dialog header. Shows the AI explanation inline below the log lines in the same dark terminal panel.
+- Both use react-markdown (already a dependency) to render the Markdown explanation.
+- Agent Browser verification (all passed): Jobs detail page shows "Explain" button next to logs header; clicking it produces a well-structured Markdown explanation (Summary, What happened, Outcome with PR count + packages updated, Recommendations); follow-up question "How many PRs were created?" returns a new AI answer; Logs explorer per-job dialog also has Explain button; no page/console errors; lint clean.
+
+Stage Summary:
+- "Explain" button (Sparkles icon) appears next to the logs header in both the Jobs detail view and the Logs explorer's per-job dialog. Clicking it sends the job's logs to the local AI (z-ai-web-dev-sdk) which returns a concise Markdown explanation of what the Renovate CE run did, whether it succeeded/failed and why, and actionable recommendations. A follow-up question input lets users ask specific questions about the logs. The AI runs entirely on the backend (z-ai-web-dev-sdk is server-only).

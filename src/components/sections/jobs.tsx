@@ -4,6 +4,7 @@ import { useEffect, useState, useRef, useMemo } from 'react'
 import {
   PlayCircle, RefreshCw, Search, Loader2, XCircle, Terminal,
   GitPullRequest, Clock, FileJson, Play, ChevronDown, ChevronRight,
+  Sparkles, Send,
 } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -26,6 +27,7 @@ import { ROLE_RANK, type Role } from '@/lib/rbac'
 import { StatusBadge, relativeTime, formatDateTime, formatDuration } from '@/components/shared'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
+import ReactMarkdown from 'react-markdown'
 
 const STATUS_OPTIONS: Array<{ value: 'all' | JobStatus; label: string }> = [
   { value: 'all', label: 'All statuses' },
@@ -185,6 +187,11 @@ function JobDetail({ job, canCancel, onUpdate }: { job: Job; canCancel: boolean;
   const [showConfig, setShowConfig] = useState(false)
   const logRef = useRef<HTMLPreElement>(null)
 
+  // AI explanation state
+  const [explaining, setExplaining] = useState(false)
+  const [explanation, setExplanation] = useState<string | null>(null)
+  const [followUp, setFollowUp] = useState('')
+
   useEffect(() => {
     setLogs(job.logs || '')
     setLive(job.status === 'PENDING' || job.status === 'RUNNING')
@@ -228,6 +235,19 @@ function JobDetail({ job, canCancel, onUpdate }: { job: Job; canCancel: boolean;
       toast.error(e instanceof ApiError ? e.message : 'Cancel failed')
     } finally {
       setCancelling(false)
+    }
+  }
+
+  async function handleExplain(question?: string) {
+    setExplaining(true)
+    try {
+      const res = await api.explainJob(job.id, question)
+      setExplanation(res.explanation)
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : 'AI explanation failed')
+    } finally {
+      setExplaining(false)
+      setFollowUp('')
     }
   }
 
@@ -298,6 +318,17 @@ function JobDetail({ job, canCancel, onUpdate }: { job: Job; canCancel: boolean;
               <Terminal className="h-3.5 w-3.5" /> Logs
               {live && <span className="flex items-center gap-1 text-emerald-600"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" /> live</span>}
             </span>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 gap-1.5"
+              onClick={() => handleExplain()}
+              disabled={explaining || !logs.trim()}
+              title="Let the local AI explain these logs"
+            >
+              {explaining ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-primary" />}
+              Explain
+            </Button>
           </div>
           <pre
             ref={logRef}
@@ -305,6 +336,43 @@ function JobDetail({ job, canCancel, onUpdate }: { job: Job; canCancel: boolean;
           >
 {logs || '(no logs yet)'}
           </pre>
+
+          {/* AI explanation panel */}
+          {explanation && (
+            <div className="mt-2 rounded-lg border border-primary/30 bg-primary/5 p-3">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-medium flex items-center gap-1.5 text-primary">
+                  <Sparkles className="h-3.5 w-3.5" /> AI explanation
+                </span>
+                <button
+                  className="text-muted-foreground hover:text-foreground"
+                  onClick={() => setExplanation(null)}
+                  aria-label="Dismiss explanation"
+                >
+                  <XCircle className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="prose prose-sm dark:prose-invert max-w-none text-sm leading-relaxed [&_p]:my-1 [&_ul]:my-1 [&_li]:my-0.5 [&_strong]:text-foreground">
+                <ReactMarkdown>{explanation}</ReactMarkdown>
+              </div>
+              {/* Follow-up question */}
+              <form
+                className="mt-3 flex gap-2"
+                onSubmit={(e) => { e.preventDefault(); if (followUp.trim()) handleExplain(followUp.trim()) }}
+              >
+                <Input
+                  value={followUp}
+                  onChange={(e) => setFollowUp(e.target.value)}
+                  placeholder="Ask a follow-up question about these logs…"
+                  className="h-8 text-xs"
+                  disabled={explaining}
+                />
+                <Button type="submit" size="sm" className="h-8 px-2" disabled={explaining || !followUp.trim()}>
+                  {explaining ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                </Button>
+              </form>
+            </div>
+          )}
         </div>
       </CardContent>
     </>

@@ -3,7 +3,7 @@
 import { useEffect, useState, useMemo, useCallback } from 'react'
 import {
   ScrollText, RefreshCw, Search, Download, Loader2, Terminal,
-  Filter, Trash2, HardDrive, Database, AlertCircle, X,
+  Filter, Trash2, HardDrive, Database, AlertCircle, X, Sparkles,
 } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -23,6 +23,7 @@ import { ROLE_RANK, type Role } from '@/lib/rbac'
 import { StatusBadge, LogLevelBadge, LOG_LEVEL_STYLE, relativeTime, formatDateTime } from '@/components/shared'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
+import ReactMarkdown from 'react-markdown'
 import type { Section } from '@/components/app-shell'
 
 const ALL_LEVELS = ['INFO', 'DEBUG', 'WARN', 'ERROR', 'FATAL', 'TRACE'] as const
@@ -316,6 +317,21 @@ function JobLogDialog({
 }) {
   const repo = lines[0]?.job?.repository?.fullName || 'unknown'
   const status = lines[0]?.job?.status
+  const [explaining, setExplaining] = useState(false)
+  const [explanation, setExplanation] = useState<string | null>(null)
+
+  async function handleExplain() {
+    setExplaining(true)
+    try {
+      const res = await api.explainJob(jobId)
+      setExplanation(res.explanation)
+    } catch {
+      toast.error('AI explanation failed')
+    } finally {
+      setExplaining(false)
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-0 sm:p-4" onClick={onClose}>
       <div
@@ -331,6 +347,10 @@ function JobLogDialog({
             <div className="text-xs text-muted-foreground font-mono">{jobId}</div>
           </div>
           <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={handleExplain} disabled={explaining || lines.length === 0}>
+              {explaining ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-primary" />}
+              Explain
+            </Button>
             <Button variant="outline" size="sm" onClick={() => { onClose(); onNavigate('jobs') }}>
               Open in Jobs
             </Button>
@@ -341,6 +361,21 @@ function JobLogDialog({
           <pre className="log-terminal text-zinc-100">
 {lines.map((l) => `[${new Date(l.ts).toLocaleTimeString()}] ${l.level.padEnd(5)} ${l.message}`).join('\n')}
           </pre>
+          {explanation && (
+            <div className="mt-3 rounded-lg border border-primary/30 bg-primary/5 p-3">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-medium flex items-center gap-1.5 text-primary">
+                  <Sparkles className="h-3.5 w-3.5" /> AI explanation
+                </span>
+                <button className="text-muted-foreground hover:text-foreground" onClick={() => setExplanation(null)}>
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="prose prose-sm dark:prose-invert max-w-none text-sm leading-relaxed [&_p]:my-1 [&_ul]:my-1 [&_li]:my-0.5 text-zinc-200">
+                <ReactMarkdown>{explanation}</ReactMarkdown>
+              </div>
+            </div>
+          )}
         </div>
         <div className="p-3 border-t flex items-center justify-between text-xs text-muted-foreground">
           <span>{lines.length} lines</span>
