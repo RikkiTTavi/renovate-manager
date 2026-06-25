@@ -346,3 +346,22 @@ Work Log:
 
 Stage Summary:
 - "Explain" button (Sparkles icon) appears next to the logs header in both the Jobs detail view and the Logs explorer's per-job dialog. Clicking it sends the job's logs to the local AI (z-ai-web-dev-sdk) which returns a concise Markdown explanation of what the Renovate CE run did, whether it succeeded/failed and why, and actionable recommendations. A follow-up question input lets users ask specific questions about the logs. The AI runs entirely on the backend (z-ai-web-dev-sdk is server-only).
+
+---
+Task ID: openai-compatible-ai
+Agent: main
+Task: Make the AI explain feature work against any OpenAI-compatible local server
+
+Work Log:
+- Prisma: added 4 AI fields to Settings — aiEnabled (bool), aiBaseUrl (string, e.g. http://ollama:11434/v1), aiApiKey (string, Bearer token), aiModel (string, e.g. llama3.1). db:push + generate + backfilled.
+- Created src/lib/ai.ts: OpenAI-compatible chat completions client using raw fetch (no SDK dependency). getAiConfig() loads from DB Settings (5s cache). chat() routes to the OpenAI-compatible endpoint if aiEnabled+baseUrl+model are set, otherwise falls back to the bundled z-ai-web-dev-sdk. testAiConnection() sends a minimal "Reply with OK" request for the admin test button. invalidateAiConfigCache() called on settings update.
+- Updated /api/jobs/[id]/explain to use the configurable chat() function instead of hardcoding z-ai-web-dev-sdk. Returns backend ("openai-compatible" | "z-ai-sdk") + model name in the response.
+- Created /api/admin/ai/test POST endpoint (ADMIN): calls testAiConnection() and returns {ok, message, model, backend}.
+- Updated /api/settings PATCH to accept aiEnabled/aiBaseUrl/aiApiKey/aiModel + invalidate the AI config cache on save.
+- Updated client.ts: added AI fields to Settings type, added testAI() method, updated explainJob return type to include backend.
+- Added "AI Assistant" config card to settings.tsx: enable/disable toggle, Base URL input (with /v1 suffix hint + common servers reference table: Ollama/vLLM/LM Studio/LocalAI/OpenAI), Model input, API key input (password), "Test connection" button that saves first if dirty then pings the server and shows a green/red result panel. Fixed missing cn import that caused a client-side crash.
+- Verified with a mock OpenAI-compatible Python server on :8088/v1: configured AI settings via UI, test connection returned "Connected successfully. Server responded: OK. Model: mock-llama", explain button on a job produced an explanation from the mock server (backend: openai-compatible, model: mock-llama).
+- Agent Browser verification (all passed): Settings page shows AI Assistant card with ENABLED badge + Base URL/Model/API key fields + Test connection button + common servers reference; clicking Test connection shows green "Connection successful" result; Jobs detail Explain button produces an AI explanation from the OpenAI-compatible backend; no page/console errors; lint clean.
+
+Stage Summary:
+- The "Explain" button on job logs now works against ANY OpenAI-compatible local server (Ollama, vLLM, LM Studio, LocalAI, OpenAI, Together, etc.). Admins configure the endpoint (Base URL + Model + optional API key) in Settings → AI Assistant, enable it with a toggle, and test the connection with a button. When disabled, the Explain button falls back to the bundled z-ai-web-dev-sdk. The client uses raw fetch to the /v1/chat/completions endpoint (no openai SDK dependency) with a 90s timeout for slow local models.

@@ -5,6 +5,7 @@ import {
   Settings as SettingsIcon, RefreshCw, Loader2, Save, Sliders,
   Container, GitBranch, Users, Clock, ShieldAlert, ScrollText, Gauge, ExternalLink,
   Fingerprint, Github, Gitlab, KeyRound, Building2, FileCog, Eye, ShieldCheck,
+  Sparkles, CheckCircle2, XCircle, FlaskConical,
 } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -16,6 +17,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Badge } from '@/components/ui/badge'
 import { api, ApiError, type Settings as SettingsT, type SessionUser } from '@/lib/client'
 import { ROLE_RANK } from '@/lib/rbac'
+import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
 
 export function SettingsSection({ user }: { user: SessionUser }) {
@@ -54,7 +56,7 @@ export function SettingsSection({ user }: { user: SessionUser }) {
     }
   }
 
-  const dirty = form && settings && JSON.stringify(form) !== JSON.stringify(settings)
+  const dirty = !!(form && settings && JSON.stringify(form) !== JSON.stringify(settings))
 
   function set<K extends keyof SettingsT>(key: K, value: SettingsT[K]) {
     setForm((prev) => (prev ? { ...prev, [key]: value } : prev))
@@ -409,6 +411,9 @@ export function SettingsSection({ user }: { user: SessionUser }) {
         </div>
       )}
 
+      {/* AI Assistant (OpenAI-compatible) */}
+      <AiAssistantCard form={form} isAdmin={isAdmin} set={set} dirty={!!dirty} saving={saving} save={save} />
+
       {/* Auth Config (from auth.config.yaml — read-only) */}
       <AuthConfigCard />
 
@@ -567,6 +572,115 @@ function AuthConfigCard() {
         <p className="text-xs text-muted-foreground">
           Edit <code className="font-mono">auth.config.yaml</code> on the server (or the mounted ConfigMap in OpenShift) to change these values. Changes take effect on the next request — no restart needed.
         </p>
+      </CardContent>
+    </Card>
+  )
+}
+
+interface AiAssistantCardProps {
+  form: SettingsT | null
+  isAdmin: boolean
+  set: <K extends keyof SettingsT>(key: K, value: SettingsT[K]) => void
+  dirty: boolean
+  saving: boolean
+  save: () => Promise<void>
+}
+
+function AiAssistantCard({ form, isAdmin, set, dirty, saving, save }: AiAssistantCardProps) {
+  const [testing, setTesting] = useState(false)
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string; model?: string } | null>(null)
+
+  if (!form) return null
+
+  async function handleTest() {
+    // Save first if there are unsaved changes so the test uses the latest config
+    if (dirty) {
+      try { await save() } catch { /* toast already shown */ }
+    }
+    setTesting(true)
+    setTestResult(null)
+    try {
+      const res = await fetch('/api/admin/ai/test', { method: 'POST' })
+      const data = await res.json()
+      setTestResult({ ok: !!data.ok, message: data.message || '', model: data.model })
+    } catch (e: any) {
+      setTestResult({ ok: false, message: e?.message || 'Request failed' })
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <CardTitle className="text-base flex items-center gap-2"><Sparkles className="h-4 w-4 text-primary" />AI Assistant</CardTitle>
+            <CardDescription>OpenAI-compatible endpoint for the &ldquo;Explain&rdquo; log button</CardDescription>
+          </div>
+          <div className="flex items-center gap-2">
+            <Badge variant={form.aiEnabled ? 'default' : 'secondary'} className="text-[10px]">{form.aiEnabled ? 'ENABLED' : 'DISABLED'}</Badge>
+            <Switch checked={form.aiEnabled} onCheckedChange={(v) => set('aiEnabled', v)} disabled={!isAdmin} aria-label="Enable AI assistant" />
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="space-y-1.5">
+          <Label>Base URL (OpenAI-compatible)</Label>
+          <Input value={form.aiBaseUrl} onChange={(e) => set('aiBaseUrl', e.target.value)} disabled={!isAdmin} placeholder="http://ollama.example.com:11434/v1" />
+          <p className="text-xs text-muted-foreground">
+            Must include the <code>/v1</code> suffix. Works with Ollama, vLLM, LM Studio, LocalAI, OpenAI, Together, etc.
+          </p>
+        </div>
+        <div className="grid grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <Label>Model</Label>
+            <Input value={form.aiModel} onChange={(e) => set('aiModel', e.target.value)} disabled={!isAdmin} placeholder="llama3.1" />
+          </div>
+          <div className="space-y-1.5">
+            <Label>API key (optional)</Label>
+            <Input type="password" value={form.aiApiKey} onChange={(e) => set('aiApiKey', e.target.value)} disabled={!isAdmin} placeholder="••••••••" />
+            <p className="text-xs text-muted-foreground">Bearer token. Many local servers accept any value.</p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={handleTest} disabled={testing || !isAdmin || !form.aiEnabled || !form.aiBaseUrl || !form.aiModel}>
+            {testing ? <Loader2 className="h-4 w-4 animate-spin" /> : <FlaskConical className="h-4 w-4" />}
+            Test connection
+          </Button>
+          {dirty && form.aiEnabled && (
+            <span className="text-xs text-amber-600">Save changes before testing</span>
+          )}
+        </div>
+
+        {testResult && (
+          <div className={cn(
+            'rounded-md border p-3 text-sm flex items-start gap-2',
+            testResult.ok
+              ? 'border-emerald-300/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200'
+              : 'border-red-300/60 bg-red-50 dark:bg-red-950/40 text-red-800 dark:text-red-200',
+          )}>
+            {testResult.ok ? <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" /> : <XCircle className="h-4 w-4 shrink-0 mt-0.5" />}
+            <div className="min-w-0">
+              <div className="font-medium">{testResult.ok ? 'Connection successful' : 'Connection failed'}</div>
+              <div className="text-xs mt-0.5 break-words">{testResult.message}</div>
+              {testResult.model && <div className="text-xs mt-0.5 opacity-75">Model: {testResult.model}</div>}
+            </div>
+          </div>
+        )}
+
+        <div className="rounded-md bg-muted/40 p-3 text-xs text-muted-foreground space-y-1">
+          <div className="font-medium text-foreground">Common local servers:</div>
+          <div className="flex justify-between"><span>Ollama</span><code className="font-mono">http://localhost:11434/v1</code></div>
+          <div className="flex justify-between"><span>vLLM</span><code className="font-mono">http://localhost:8000/v1</code></div>
+          <div className="flex justify-between"><span>LM Studio</span><code className="font-mono">http://localhost:1234/v1</code></div>
+          <div className="flex justify-between"><span>LocalAI</span><code className="font-mono">http://localhost:8080/v1</code></div>
+          <div className="flex justify-between"><span>OpenAI</span><code className="font-mono">https://api.openai.com/v1</code></div>
+          <div className="pt-1 border-t mt-1">
+            When disabled, the &ldquo;Explain&rdquo; button falls back to the bundled z-ai-web-dev-sdk.
+          </div>
+        </div>
       </CardContent>
     </Card>
   )

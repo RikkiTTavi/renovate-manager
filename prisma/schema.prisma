@@ -253,6 +253,19 @@ model Settings {
   // Comma-separated GitLab group names that grant the ADMIN role
   gitlabAdminGroups   String   @default("renovate-admins")
   gitlabOperationsGroups String @default("renovate-ops")
+  // ---- AI Assistant (OpenAI-compatible local server) ----
+  // When enabled, the "Explain" button on job logs uses this OpenAI-compatible
+  // endpoint instead of the default z-ai-web-dev-sdk. Works with Ollama
+  // (http://localhost:11434/v1), vLLM, LM Studio, LocalAI, text-generation-inference, etc.
+  aiEnabled           Boolean  @default(false)
+  // Base URL of the OpenAI-compatible server, e.g. http://ollama.example.com:11434/v1
+  // Must include the /v1 suffix (or equivalent) so /chat/completions resolves.
+  aiBaseUrl           String   @default("")
+  // API key (Bearer token). Many local servers accept any non-empty string;
+  // leave empty to send no Authorization header.
+  aiApiKey            String   @default("")
+  // Model name to use, e.g. "llama3.1", "qwen2.5-coder", "gpt-4o-mini".
+  aiModel             String   @default("")
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 }

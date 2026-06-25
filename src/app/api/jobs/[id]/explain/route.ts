@@ -1,23 +1,29 @@
 /**
  * POST /api/jobs/[id]/explain  (OPERATIONS+)
  *
- * Sends the job's logs to the local AI (z-ai-web-dev-sdk) and returns a
- * plain-Markdown explanation of what happened in the run.
+ * Sends the job's logs to the AI and returns a plain-Markdown explanation of
+ * what happened in the run.
+ *
+ * The AI backend is configurable in Settings:
+ *   - If "AI Assistant" is enabled → uses the OpenAI-compatible endpoint
+ *     (Ollama, vLLM, LM Studio, LocalAI, OpenAI, etc.)
+ *   - Otherwise → falls back to the bundled z-ai-web-dev-sdk
  *
  * Body (optional):
  *   { "question": "Why did this job fail?" }   — free-form follow-up question
  *                                                (defaults to a general explain)
  *
- * Response: { explanation: "<markdown>" }
+ * Response: { explanation: "<markdown>", backend: "<openai-compatible|z-ai-sdk>", model: "<name>" }
  */
 import { NextRequest } from 'next/server'
 import { db } from '@/lib/db'
-import { getCurrentUser, AuthError } from '@/lib/auth'
+import { getCurrentUser } from '@/lib/auth'
 import { json, jsonError } from '@/lib/api'
 import { getOperatorJob } from '@/lib/operator'
+import { chat } from '@/lib/ai'
 
 export const dynamic = 'force-dynamic'
-export const maxDuration = 60
+export const maxDuration = 90
 
 const SYSTEM_PROMPT = `You are a senior DevOps engineer who specializes in Renovate CE (Mend Renovate Community Edition) and dependency automation on OpenShift.
 
@@ -62,7 +68,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   }
 
   if (!logs.trim()) {
-    return json({ explanation: '_No logs available for this job yet._' })
+    return json({ explanation: '_No logs available for this job yet._', backend: 'none', model: 'none' })
   }
 
   // Optional free-form question from the user
@@ -84,27 +90,24 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     ? `Job: ${job.repository?.fullName || 'unknown'} (status: ${job.status})\n\nLog output:\n\`\`\`\n${trimmedLogs}\n\`\`\`\n\nQuestion: ${question}`
     : `Job: ${job.repository?.fullName || 'unknown'} (status: ${job.status})\n\nLog output:\n\`\`\`\n${trimmedLogs}\n\`\`\`\n\nExplain what happened in this Renovate run.`
 
-  // Use the local AI (z-ai-web-dev-sdk). Backend only.
-  let explanation: string
   try {
-    const ZAIModule = await import('z-ai-web-dev-sdk')
-    const ZAI = ZAIModule.default
-    const zai = await ZAI.create()
-    const completion = await zai.chat.completions.create({
-      messages: [
-        { role: 'assistant', content: SYSTEM_PROMPT },
-        { role: 'user', content: userContent },
-      ],
-      thinking: { type: 'disabled' },
+    const result = await chat([
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content: userContent },
+    ])
+    return json({
+      explanation: result.content || '_The AI returned an empty explanation. Try again._',
+      backend: result.backend,
+      model: result.model,
     })
-    explanation = completion.choices[0]?.message?.content || '_The AI returned an empty explanation. Try again._'
   } catch (e: any) {
-    console.error('LLM explain failed', e)
+    console.error('AI explain failed', e)
     return jsonError(
-      `AI explanation failed: ${e?.message || 'unknown error'}. Make sure the z-ai-web-dev-sdk is configured.`,
+      `AI explanation failed: ${e?.message || 'unknown error'}. ` +
+      `Configure an OpenAI-compatible endpoint in Settings → AI Assistant, ` +
+      `or ensure the default z-ai-web-dev-sdk is available.`,
       502,
     )
   }
-
-  return json({ explanation, model: 'local-ai' })
 }
+

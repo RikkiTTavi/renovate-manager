@@ -125,6 +125,11 @@ export interface Settings {
   gitlabClientSecret: string
   gitlabAdminGroups: string
   gitlabOperationsGroups: string
+  // AI Assistant (OpenAI-compatible)
+  aiEnabled: boolean
+  aiBaseUrl: string
+  aiApiKey: string
+  aiModel: string
 }
 
 export interface AuthProviders {
@@ -337,7 +342,7 @@ export const api = {
     ),
   cancelJob: (id: string) => req<{ ok: boolean }>(`/api/jobs/${id}/cancel`, { method: 'POST' }),
   explainJob: (id: string, question?: string) =>
-    req<{ explanation: string; model: string }>(`/api/jobs/${id}/explain`, {
+    req<{ explanation: string; model: string; backend: string }>(`/api/jobs/${id}/explain`, {
       method: 'POST',
       body: JSON.stringify(question ? { question } : {}),
     }),
@@ -364,6 +369,8 @@ export const api = {
   cleanupLogs: () => req<{ ok: boolean; retentionDays: number; cutoff: string; deletedLines: number; clearedJobs: number }>('/api/admin/logs/cleanup', { method: 'POST' }),
   // ---- Observability ----
   metricsSummary: () => req<MetricsSummary>('/api/metrics/summary'),
+  // ---- AI Assistant ----
+  testAI: () => req<{ ok: boolean; message: string; model?: string; backend?: string }>('/api/admin/ai/test', { method: 'POST' }),
   settings: () => req<{ settings: Settings }>('/api/settings'),
   updateSettings: (body: Partial<Settings>) =>
     req<{ settings: Settings }>('/api/settings', { method: 'PATCH', body: JSON.stringify(body) }),
